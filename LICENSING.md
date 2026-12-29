@@ -1,6 +1,6 @@
 # Licensing (`MIT` + `PolyForm-Shield-1.0.0`)
 
-Required Notice: Copyright (c) 2026 Burnish / Wimble Authors
+Required Notice: Copyright (c) 2026 Burnish Authors
 Licensor Line of Business: distributed search, multi-hop relational join, and vector database engines and managed database services.
 
 ## Plain-English Summary

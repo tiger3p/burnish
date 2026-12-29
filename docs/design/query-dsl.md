@@ -2,7 +2,7 @@
 
 문서 ID: `DESIGN-QUERY-DSL` · 층위: 구현 설계
 
-소유 범위: Burnish의 단일 정본 JSON Query DSL v2 문법, 4개 직교 대수(`Pipeline` · `Predicate` · `Expression` · `Retrieve`)의 의미론과 컴파일 규칙, 외부 네이티브 프로토콜의 확장 framing, Wimble Core와의 순수 단일 샤드 경계, 분산 HLC 실행·집계·조인·벡터·중첩 JSON·적재 정상화 계약.
+소유 범위: Burnish의 단일 정본 JSON Query DSL v2 문법, 4개 직교 대수(`Pipeline` · `Predicate` · `Expression` · `Retrieve`)의 의미론과 컴파일 규칙, 외부 네이티브 프로토콜의 확장 framing, 분산 HLC 실행·집계·조인·벡터·중첩 JSON·적재 계약.
 
 선행 정의:
 - 제품 요구: [제품 계약](../product/requirements.md)
@@ -22,7 +22,7 @@ Burnish Query DSL v2는 와이어 IR(`values.Plan`, `relations.Plan`, `positions
 4. **동일 HLC 스냅샷 격리**: 본 검색, 다중 홉 `relation`, `include` 하이드레이션, `json_nested inner_hits`, 분산 집계 및 커서 페이징은 모두 단일 `read_ts`에서 실행된다.
 5. **명시적 비대상 경계 (2가지)**:
    - 가변 깊이 재귀 경로 탐색(`1..*` 최단경로·사이클·PPR) 및 그래프 DB화 — 고정 홉 DAG와 저수준 조인(`relation`·`include`)만 제공한다.
-   - 튜링완전 런타임 스크립트(`Painless`급 루프·임의 문자열 파싱) 대신 안전한 선언적 `Expression` AST와 Wimble 코어의 bounded 산술 바이트코드(`wimble` `script/program.zig`) 및 외부/GBDT `rerank` 모델만 제공한다.
+   - 튜링완전 런타임 스크립트(`Painless`급 루프·임의 문자열 파싱) 대신 안전한 선언적 `Expression` AST와 bounded 산술 바이트코드 및 외부/GBDT `rerank` 모델만 제공한다.
 
 ---
 
@@ -102,7 +102,7 @@ Output     : source, select, include, highlight, explain, offset, limit, page
 ### 2.5 명명된 맵: `aggs`, `select`, `suggest`, `include`
 
 - **`aggs`**: `{ "<name>": { "<agg_type>": {...}, "aggs?": { ... }, "pipelines?": { ... } } }`
-  - 지원 타입(Wimble Core 100% 개통): `count`, `sum`, `min`, `max`, `avg`, `stats` (`extended?`, `script?`), `scripted_metric`, `cardinality` (`mode`: `"hll"`\|`"exact"`, `precision?`), `percentiles` (`percents`, `mode`: `"tdigest"`\|`"exact"`, `compression?`), `top_hits` (`size`, `offset?`, `sort?`, `source?`, `fields?`), `terms` (`size?`, `order?`, `metric_order?`), `multi_terms`, `composite` (`size`, `sources`, `after?`), `facet` (`root?`, `depth?`, `encoding?`), `ranges`, `filters`, `histogram`, `date_histogram` (`fixed_interval?` | `calendar_interval?`, `time_zone?`, `offset?`, `hard_bounds?`, `extended_bounds?`, `min_doc_count?`), `nested` (`field`, `path`, `where?`).
+  - 지원 타입: `count`, `sum`, `min`, `max`, `avg`, `stats` (`extended?`, `script?`), `scripted_metric`, `cardinality` (`mode`: `"hll"`\|`"exact"`, `precision?`), `percentiles` (`percents`, `mode`: `"tdigest"`\|`"exact"`, `compression?`), `top_hits` (`size`, `offset?`, `sort?`, `source?`, `fields?`), `terms` (`size?`, `order?`, `metric_order?`), `multi_terms`, `composite` (`size`, `sources`, `after?`), `facet` (`root?`, `depth?`, `encoding?`), `ranges`, `filters`, `histogram`, `date_histogram` (`fixed_interval?` | `calendar_interval?`, `time_zone?`, `offset?`, `hard_bounds?`, `extended_bounds?`, `min_doc_count?`), `nested` (`field`, `path`, `where?`).
   - `pipelines`: `sum_bucket`, `avg_bucket`, `min_bucket`, `max_bucket`, `cumulative_sum`, `derivative`, `moving_average`.
 - **`select`**: `{ "<name>": <Expr> }` → 히트별 `values: { "<name>": scalar }`로 반환.
 - **`suggest`**: `{ "<name>": { "field", "text", "mode?": "prefix"|"fuzzy"|"fuzzy_prefix", "size?", "max_edits?", "prefix_length?", "transpositions?" } }`.
@@ -139,7 +139,7 @@ Output     : source, select, include, highlight, explain, offset, limit, page
   - `Search` 확장 ID:
     - `1`: `SearchOptionsExt { min_score: ?f32, offset: u32 }`
     - `2`: `IncludePlan` (재귀적 `include` 명세)
-    - `3`: `AggTreePlan` (Wimble Core 12종 + 중첩 `children` + `pipelines` + `nested agg`)
+    - `3`: `AggTreePlan` (12종 집계 + 중첩 `children` + `pipelines` + `nested agg`)
     - `4`: `NestedInnerHitsPlan` (`json_nested inner_hits` 명세)
     - `5`: `RetrievePipelineExt` (다단계 `prefetch` 리스코어 + `mmr` + 브랜치별 `score_threshold`)
     - `6`: `ResponseNamesMeta` (`select`·`aggs` 이름 매핑 — 서버가 `SearchResult` 확장 ID `4`로 에코)
@@ -164,21 +164,15 @@ Output     : source, select, include, highlight, explain, offset, limit, page
 
 ---
 
-## 4. Wimble Core 경계 변경 (100% 순수 Zig · 단일 샤드 한정)
+## 4. 단일 샤드 커널 의존 경계
 
-외부 [`tiger3p/wimble`](https://github.com/tiger3p/wimble) 커널에는 분산·라우팅·프로토콜·HTTP 개념을 넣지 않는다. 단일 샤드 커널 본연의 5가지 기능만 활용한다.
+Burnish는 분산 합의·라우팅·프로토콜·HTTP를 소유하고, 단일 샤드 검색 실행은 외부 [`tiger3p/wimble`](https://github.com/tiger3p/wimble) 패키지에 위임한다. Burnish가 각 샤드 실행에서 소비하는 커널 기능은 다음 5가지로 한정한다.
 
-1. **`PreparedMembership` AST 임베딩 허용** (`wimble` `query/prepare/context.zig`, `index/read/reader.zig`):
-   - `PrepareInputs`에 `allow_embedded_membership: bool = false`를 추가해 기존 `reader.prepare()`의 엄격 거절 테스트를 보존하면서, `reader.prepareWith` 호출 시 `BooleanNode.{musts,shoulds,must_nots}` 내부의 `Node.prepared_membership`를 스냅샷 해시 검증 + 다중 retain/release 수명으로 안전하게 허용한다.
-   - `Node.constant_terms` 역시 사전 검증된 `terms` 집합 최적화로 열거나 `Boolean.shoulds` + `constant_score`로 안전 하강한다.
-2. **양변 표현식 비교 `Predicate.compare_bindings`** (`wimble` `query/frame/model.zig`, `owner.zig`, `collect.zig`):
-   - `Expression.conditional`이 이미 쓰는 `compare_mode: enum { float, integer, exact }`를 공용 헬퍼로 추출해 `Predicate.compare_bindings`에 적용하고, `left`/`right` 양쪽 `.computed`를 `eager_expr`에 등록한다.
-3. **수집기 `min_score` 지원** (`wimble` `vector/search.zig`, `score_topk.zig`, `frame/model.zig`, `frame/collect.zig`):
-   - `ScoreTopK`와 `Frame.CollectRequest`에 `min_score: ?f32 = null`을 추가해 Block-Max WAND / Sparse WAND 상한 프루닝과 자연스럽게 결합한다.
-4. **집계 부분 상태(Partial State) 추출·병합 API** (`wimble` `aggregation/tree.zig`, `numeric.zig`, `tdigest.zig`, `cardinality.zig`, `hll.zig`):
-   - 코어 내부에 이미 있는 `segment_partials` 상태를 포인터 없는 순수 값 구조체(`PartialTree`)로 export/merge/finalize하는 공개 API를 제공한다(`stats`의 `mean/m2/correction`, `tdigest` 센트로이드, HLL precision 4..14 통일, `scripted_metric` 상태, `histogram` 희소 인덱스 맵).
-5. **`ZJS3` 매칭 스코프 수집 & 스코프 범위 이터레이터** (`wimble` `json/nested.zig`, `json/source.zig`):
-   - 기존 고속 단락 평가 경로는 그대로 두고, `collectMatches()`로 매칭된 객체 스코프의 `(ordinal, event_start, event_end)`를 수집하는 메서드와, `json/source.zig`의 서브슬라이스 `[event_start..event_end]` 스코프 이터레이터를 추가한다.
+1. 불리언 질의 내부의 `PreparedMembership` 임베딩 및 사전 검증된 상수 `terms` 집합 평가
+2. 양변 표현식 비교(`Predicate.compare_bindings`)
+3. WAND/Sparse WAND 상한 프루닝과 결합되는 `min_score` 수집 경계
+4. 샤드별 집계 부분 상태(`PartialTree`) 추출·병합·최종화
+5. 중첩 JSON 매칭 스코프 수집 및 스코프 범위 이터레이션
 
 ---
 
@@ -193,13 +187,3 @@ Output     : source, select, include, highlight, explain, offset, limit, page
 | **분산 집계 트리** | 샤드별 `Core.aggregateTreePartial` 실행(단, `top_hits`는 샤드에서 `(kind, key, score, sort_values, fields)`를 물질화) → 코디네이터에서 재귀 병합 → `histogram.enumerate()`(달력/타임존)·`metric_order`·`Pipeline.Prepared.run()`을 코디네이터에서 단 1회 최종 실행 | `composite`는 HLC 스냅샷 커서 기반 2-pass `streaming_composite`로 분산 실행. `max_buckets`/`max_nodes`/`max_bytes` 예산 엄수 |
 | **다단계 `prefetch` & MMR** | 1단 `op=5` 후보 수집 → 전역 융합 → `op=6` `materializeShardWindow` 내부에서 소유 샤드의 `Part`·`Address`로 추가 RTT 없이 `vscoring.score(vrow)` 정확 리스코어. MMR은 `Feature.vector`를 기존 `op=6`로 회수해 코디네이터에서 정규화 후 탐욕 선택 | `prefetch` 깊이 상한 4, `mmr.candidates` 상한 256, `workspace_bytes`/`work_units` 계상 |
 | **Ingest 정상화** | [cluster_ingest.zig](../../src/product/cluster/cluster_ingest.zig)에서 샤드 분배 시 원본 페이지 오프셋 보존, `ItemOutcome`을 유한 버퍼/페이지 응답 `results[]`에 정확히 기록, `get_ingest(from, wait_for_terminal)` 실제 동작. HTTP `/v1/bulk`는 `op: "delete"`에 `KindActions.delete` RBAC 적용·`append_slots` 파이프라이닝·항목별 진단 반환 | `IngestSessionState` 결과 버퍼 메모리 상한 유지(대형 스트리밍 적재에서 OOM 방지). UI/CLI는 `/v1/ingest/{begin,append,seal}` 청크 스트리밍으로 4 MiB 게이트웨이 한도 우회 |
-
----
-
-## 6. 단계별 구현 매핑 (Vikunja 트래킹 기준)
-
-- **Phase 1**: 분산 쿼리 코어 개통 & 관계·기본기 완성 (자연어 4종 + 동의어, `positions` 3종, `OR(로컬, 관계)`, 다형성 `relation`, 동일 HLC `include`, `.auto`·`terms`·개방형 `range`·`boolean.filter`·`min_score`·`offset`·`compare_bindings`)
-- **Phase 2**: Burnish Query DSL v2 단일 정본 전면 교체 (`dsl.zig` + OpenAPI + SDK/CLI + MCP + Admin Console)
-- **Phase 3**: Wimble 코어 집계 엔진 100% 분산 개통 (12종 집계 + 중첩 `sub-aggs` + 달력/타임존 + `t-digest` + `composite` + 7종 `pipeline aggs` + 안전 바이트코드 `scripted_metric`)
-- **Phase 4**: JSON 중첩 완성(`json_nested inner_hits` + `ZJS3` 중첩 집계) & 고급 벡터 파이프라인(다단계 `prefetch` 리스코어 + MMR)
-- **Phase 5**: Ingest 정상화(`results[]`·RBAC·`/v1/bulk` 파이프라이닝) + Admin Console CSV/TSV/JSONL 스트리밍 업로더 + `burnish import` CLI

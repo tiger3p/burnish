@@ -4,7 +4,6 @@
 
 공용 유틸리티는 [bench_common.py](bench_common.py)에 통합되어 있으며 저장소 루트를 자동 탐색합니다(기본 결과 경로: `$TMPDIR/burnish-bench/*.json`, `--out`으로 재정의 가능). 측정 요약과 한계는 [docs/benchmarks.ko.md](../../docs/benchmarks.ko.md)([English](../../docs/benchmarks.md))에 정리되어 있습니다.
 
-- **P1 순수 코어**: 단일 샤드 Wimble 코어 벤치마크(`p1_core/`, `embedded-wiki/`)는 [`tiger3p/wimble`](https://github.com/tiger3p/wimble) 저장소의 `benchmarks/`로 분리되어 있습니다.
 - **P2 범용 HTTP (`p2_http/`)**: `run_p2.py` + `http_loadgen.rs` (`--burnish-only`, `--smoke`, `--out`). Burnish vs Elasticsearch 9.5.6.
 - **P3 동적 관계 및 분산 조인 (`p3_relations/`)**: `run_p3.py` (1·2·3·5·10홉 트리, 다대다·Zipf·순환·동시 변경 + 독립 그래프 오라클).
 - **P4 분산·장애·복구·장기 부하 (`p4_distributed/`)**: `run_p4.py` (1노드 RF=1 vs 3노드 RF=3, SIGTERM/SIGKILL 복구, 45초 혼합 드리프트).
@@ -16,8 +15,6 @@
 ## 레거시 SDK 부하·정답·자원 평가 (`.mjs` 하네스)
 
 관계 비교 결과와 측정 기준은 [벤치마크](../../docs/benchmarks.ko.md)를 참고한다. `node tools/performance/relation-comparison.mjs <새 디렉터리> <fanout>`이 100k 엔티티를 고정한 입력을 생성한다. fanout10/50은 각각1M/4.6M edge다. 생성된 `scenario.json`을 기존 `run.mjs --scenario=... --rate=10 --duration=62 --warmup=0`에 전달한다. 나머지 host/resource/binary/watchdog 인자는 해당 회차 manifest에 기록한다.
-
-*(참고: 순수 단일 샤드 Wimble 코어 벤치마크인 `p1_core/`와 `embedded-wiki/`는 [`tiger3p/wimble`](https://github.com/tiger3p/wimble) 저장소의 `benchmarks/`로 분리되어 있습니다.)*
 
 ES adapter는 `node tools/performance/compare-relations-elasticsearch.mjs <scenario.json> <새 결과 디렉터리> <공식 client module> <CA> <password file> [full|ingest-only]`다. parent/child join이 아니라 keyword reference와 PIT·애플리케이션 semijoin이며 추가 RPC와 클라이언트 비용을 포함한다. 초기화할 새 전용 ES 데이터 디렉터리에서 실행한다. `report-relations.mjs <Zig 결과> <ES 결과> <출력 JSON>`은 고정된 정적400회와 변경200회를 분리해 집계한다. 초기 적재에 실패한 회차는 성공 조회 비교표를 만들지 않는다. 제품 코드·Core는 변경하지 않는다.
 

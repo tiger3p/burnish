@@ -1,10 +1,10 @@
-# Burnish Isolated Local Linux Verification Harness (`ZS-300`)
+# Burnish Isolated Local Linux Verification Harness
 
-One-command Linux kernel verification from macOS Apple Silicon without touching the Vikunja board VM (`colima-hindsight`) or changing the host's default Docker context.
+One-command Linux kernel verification from macOS Apple Silicon using an isolated Colima VM without modifying the host's default Docker context.
 
 ## Isolation Contract
 - Dedicated Colima profile: `burnish-linux` (started with `--activate=false`, 4 vCPU / 6 GiB RAM / 30 GiB disk, `aarch64`).
-- Explicit Docker context: `colima-burnish-linux` (`colima-hindsight` and `default` context are strictly forbidden from modification).
+- Explicit Docker context: `colima-burnish-linux` (the host's default Docker context is never modified).
 - Cache & output isolation: `/workspace/.zig-cache`, `/workspace/zig-out`, and `/zig-global-cache` are shadowed by Linux-native ext4 Docker named volumes (`burnish-linux-local-cache`, `burnish-linux-out`, `burnish-linux-global-cache`). Containers run with `--ulimit core=0` and `PYTHONDONTWRITEBYTECODE=1` so macOS `.zig-cache/`, `zig-out/`, and the repo tree are never polluted by ELF core dumps or Linux `.pyc` files.
 - Supply-chain verification: pinned Zig `0.17.1` verified via `minisign` against Zig's official release public key, signed `file:` trusted comment binding, and post-extraction `zig version` assertion; Node.js `22.17.0` verified via SHA-256.
 
@@ -36,4 +36,4 @@ node tools/linux-test/run.mjs --stop-vm
 | Unfiltered `test`, `test-product`, `test-client`, `test-http`, `test-c-client`, Python/TS bindings, `.so` dynamic plugins | **Verified natively** (`aarch64-linux-gnu`) | Confirmed on `x86_64-linux-gnu` |
 | `x86_64-linux-gnu` compilation (`burnish`, `burnish-http`, `libburnish_client.so`, `zstd` amd64 ASM) | **Cross-compile verified** via `libssl-dev:amd64` | Native runtime execution |
 | Multi-node `tc`/`iptables` Linux network Chaos | **Verified** via `--net-admin` | Independent multi-host failure domains |
-| Native `x86_64` SHA-NI / `zstd` amd64 ASM throughput & physical NVMe `ext4`/`xfs` `fsync` latency | **Out of scope** (virtualized ARM64 VM) | **Required in `ZS-299` bare-metal / CI runner** |
+| Native `x86_64` SHA-NI / `zstd` amd64 ASM throughput & physical NVMe `ext4`/`xfs` `fsync` latency | **Out of scope** (virtualized ARM64 VM) | **Requires bare-metal / native x86_64 CI runner** |
