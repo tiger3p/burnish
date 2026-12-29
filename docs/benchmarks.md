@@ -16,7 +16,7 @@ Benchmark harnesses live under [`tools/performance/`](../tools/performance/).
 
 ---
 
-## 1. Full-text indexing and HTTP search (127,284 Wikipedia articles, 949 MiB raw)
+## 1. Full-text indexing and HTTP search (127,284 Wikipedia articles, 1.75 GB raw)
 
 | Metric (4 shards unless noted, `c1 p50`) | Burnish | Elasticsearch 9.5.6 |
 | --- | ---: | ---: |
