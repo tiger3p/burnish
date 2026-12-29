@@ -8,6 +8,18 @@ const shard_worker = @import("shard_worker.zig");
 const ShardWorker = shard_worker.ShardWorker;
 const shared_wal = @import("../journal/shared_wal.zig");
 
+/// Wait on `cond` for at most `timeout_ns` on the monotonic awake clock,
+/// explicitly absorbing normal `error.Timeout` (and `error.Canceled` on shutdown)
+/// without repeating multi-line `std.Io.Timeout` boilerplate at every wait loop.
+pub fn waitTimeoutNs(cond: *std.Io.Condition, io: std.Io, lock: *std.Io.Mutex, timeout_ns: i96) void {
+    const clamped = @max(@as(i96, 0), timeout_ns);
+    cond.waitTimeout(io, lock, .{
+        .duration = .{ .raw = .fromNanoseconds(clamped), .clock = .awake },
+    }) catch |err| switch (err) {
+        error.Timeout, error.Canceled => {},
+    };
+}
+
 /// An unmounted shard waiting for its final concurrent reader/cursor ref drop.
 /// Stores `dir_path` inline (max `"shards/retired-{u64}-{u64}"` <= 56 bytes) so
 /// shard retirement never fails on OOM or leaks retired directories.

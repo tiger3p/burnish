@@ -20,6 +20,7 @@
 //!   permitted during `DiskGuard` `flood_stage`, and triggering rate-limited
 //!   background checkpoints to reclaim physical Core segments, `.brb` parts, and WAL.
 const std = @import("std");
+const waitTimeoutNs = @import("node_components.zig").waitTimeoutNs;
 const A = std.mem.Allocator;
 const envs = @import("../../runtime/environment.zig");
 const t = @import("../consensus/types.zig");
@@ -235,9 +236,7 @@ fn commitTerminalByQueryTask(node: *ClusterNode, rec: meta_state.ByQueryTaskReco
             const wait_ns: i64 = @intCast(@min(backoff_ms * std.time.ns_per_ms, @as(u64, @intCast(deadline - now))));
             node.shutdown_lock.lockUncancelable(node.io);
             if (!node.stopping.load(.acquire)) {
-                node.shutdown_cond.waitTimeout(node.io, &node.shutdown_lock, .{
-                    .duration = .{ .raw = .fromNanoseconds(wait_ns), .clock = .awake },
-                }) catch {};
+                waitTimeoutNs(&node.shutdown_cond, node.io, &node.shutdown_lock, wait_ns);
             }
             node.shutdown_lock.unlock(node.io);
             backoff_ms = @min(backoff_ms * 2, 1000);
@@ -494,9 +493,7 @@ pub fn ttlReaperMain(self: *ClusterNode) void {
 
         self.shutdown_lock.lockUncancelable(self.io);
         if (!self.stopping.load(.acquire) and !self.ttl.wakeup_requested.load(.acquire)) {
-            self.shutdown_cond.waitTimeout(self.io, &self.shutdown_lock, .{
-                .duration = .{ .raw = .fromNanoseconds(@intCast(wait_ns)), .clock = .awake },
-            }) catch {};
+            waitTimeoutNs(&self.shutdown_cond, self.io, &self.shutdown_lock, wait_ns);
         }
         self.shutdown_lock.unlock(self.io);
     }
@@ -1146,9 +1143,7 @@ fn paceThroughputWait(node: *ClusterNode, job: *AsyncByQueryJob, mutate_start_ns
         const step_ns: u64 = @intCast(@min(wake_at - now, 50 * std.time.ns_per_ms));
         node.shutdown_lock.lockUncancelable(node.io);
         if (!node.stopping.load(.acquire) and !job.cancel_flag.load(.acquire)) {
-            node.shutdown_cond.waitTimeout(node.io, &node.shutdown_lock, .{
-                .duration = .{ .raw = .fromNanoseconds(step_ns), .clock = .awake },
-            }) catch {};
+            waitTimeoutNs(&node.shutdown_cond, node.io, &node.shutdown_lock, step_ns);
         }
         node.shutdown_lock.unlock(node.io);
     }
@@ -1290,9 +1285,7 @@ fn executeByQueryCoordinator(job: *AsyncByQueryJob) void {
                                     if (topo_try >= 20) break :blk_sub e2;
                                     node.shutdown_lock.lockUncancelable(node.io);
                                     if (!node.stopping.load(.acquire) and !job.cancel_flag.load(.acquire)) {
-                                        node.shutdown_cond.waitTimeout(node.io, &node.shutdown_lock, .{
-                                            .duration = .{ .raw = .fromNanoseconds(100 * std.time.ns_per_ms), .clock = .awake },
-                                        }) catch {};
+                                        waitTimeoutNs(&node.shutdown_cond, node.io, &node.shutdown_lock, 100 * std.time.ns_per_ms);
                                     }
                                     node.shutdown_lock.unlock(node.io);
                                     cluster_control.syncMetaFromLeader(node);
@@ -1448,9 +1441,7 @@ fn waitForByQueryTerminal(
         const wait_ns: u64 = @min(@as(u64, @intCast(deadline - now2)), max_horizon_ns);
         self.shutdown_lock.lockUncancelable(self.io);
         if (self.tasks.by_query_wait_gen.load(.acquire) == seen_gen and !cancelled.load(.acquire) and !self.stopping.load(.acquire)) {
-            self.shutdown_cond.waitTimeout(self.io, &self.shutdown_lock, .{
-                .duration = .{ .raw = .fromNanoseconds(@intCast(wait_ns)), .clock = .awake },
-            }) catch {};
+            waitTimeoutNs(&self.shutdown_cond, self.io, &self.shutdown_lock, wait_ns);
         }
         self.shutdown_lock.unlock(self.io);
     }

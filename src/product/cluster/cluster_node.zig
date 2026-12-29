@@ -1234,7 +1234,9 @@ pub const ClusterNode = struct {
                 self.ingress.stop();
                 self.ingress_closed.waitUncancelable(io);
             }
-            self.ingress.destroy() catch {};
+            self.ingress.destroy() catch |err| {
+                std.log.warn("ClusterNode startup errdefer ingress.destroy failed: {s}", .{@errorName(err)});
+            };
         }
 
         const features = wire.negotiation.Features.observation |
@@ -1670,9 +1672,7 @@ pub const ClusterNode = struct {
                 }
                 if (!all_caught_up and !self.stopping.load(.acquire)) {
                     const rem = catchup_until - now;
-                    self.raft_cond.waitTimeout(self.io, &self.raft_lock, .{
-                        .duration = .{ .raw = .fromNanoseconds(@intCast(@min(rem, 5 * std.time.ns_per_ms))), .clock = .awake },
-                    }) catch {};
+                    node_components.waitTimeoutNs(&self.raft_cond, self.io, &self.raft_lock, @min(rem, 5 * std.time.ns_per_ms));
                 }
                 self.raft_lock.unlock(self.io);
                 if (all_caught_up) break;
@@ -1798,9 +1798,7 @@ pub const ClusterNode = struct {
             const now2 = std.Io.Clock.awake.now(self.io).nanoseconds;
             if (still_waiting != 0 and !immediate_retry and now2 < deadline_ns and !self.stopping.load(.acquire)) {
                 const rem = deadline_ns - now2;
-                self.raft_cond.waitTimeout(self.io, &self.raft_lock, .{
-                    .duration = .{ .raw = .fromNanoseconds(@intCast(@min(rem, 10 * std.time.ns_per_ms))), .clock = .awake },
-                }) catch {};
+                node_components.waitTimeoutNs(&self.raft_cond, self.io, &self.raft_lock, @min(rem, 10 * std.time.ns_per_ms));
             }
             self.raft_lock.unlock(self.io);
 
@@ -1876,9 +1874,7 @@ pub const ClusterNode = struct {
                 while ((!self.ingress_closed.isSet() or self.direct_calls.active != 0) and !self.stopping.load(.acquire)) {
                     const now = std.Io.Clock.awake.now(self.io).nanoseconds;
                     if (now >= grace_deadline) break;
-                    self.shutdown_cond.waitTimeout(self.io, &self.shutdown_lock, .{
-                        .duration = .{ .raw = .fromNanoseconds(@intCast(grace_deadline - now)), .clock = .awake },
-                    }) catch {};
+                    node_components.waitTimeoutNs(&self.shutdown_cond, self.io, &self.shutdown_lock, grace_deadline - now);
                 }
                 self.shutdown_lock.unlock(self.io);
             }
@@ -2053,7 +2049,9 @@ pub const ClusterNode = struct {
         self.raft_lock.lockUncancelable(self.io);
         self.ingress_ready.store(false, .release);
         self.raft_lock.unlock(self.io);
-        self.ingress.destroy() catch {};
+        self.ingress.destroy() catch |err| {
+            std.log.warn("ClusterNode shutdown ingress.destroy failed: {s}", .{@errorName(err)});
+        };
         reverse_coordinator.waitAllJobsIdle(self);
         self.waitFollowerInstallsIdle();
         self.waitBackgroundCheckpoint();
@@ -2064,7 +2062,9 @@ pub const ClusterNode = struct {
 
         // Clean checkpoint on graceful shutdown (non-blocking fence check: healthy shards
         // checkpoint cleanly while any unacked source shard preserves its WAL).
-        self.checkpointAllLocalShardsInner(false) catch {};
+        self.checkpointAllLocalShardsInner(false) catch |err| {
+            std.log.warn("ClusterNode shutdown final checkpoint failed (WAL preserved for recovery): {s}", .{@errorName(err)});
+        };
 
         self.reactor.stop();
         self.state_exec.close();
@@ -2166,7 +2166,7 @@ pub const ClusterNode = struct {
             const rem: u64 = @min(@as(u64, @intCast(deadline - now)), 20 * std.time.ns_per_ms);
             self.raft_lock.lockUncancelable(self.io);
             if (!self.stopping.load(.acquire)) {
-                self.raft_cond.waitTimeout(self.io, &self.raft_lock, .{ .duration = .{ .raw = .fromNanoseconds(@intCast(rem)), .clock = .awake } }) catch {};
+                node_components.waitTimeoutNs(&self.raft_cond, self.io, &self.raft_lock, rem);
             }
             self.raft_lock.unlock(self.io);
         }

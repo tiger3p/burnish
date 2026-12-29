@@ -343,19 +343,51 @@ fn sanitizeWireString(raw_opt: ?[]const u8, fallback_buf: *[64]u8, max_bytes: us
     return utf8BoundedPrefix(raw, max_bytes);
 }
 
-fn writeSafeToken(w: *std.Io.Writer, raw: []const u8, max_bytes: usize) void {
+/// Fixed-capacity UTF-8 log summary writer that intentionally truncates on buffer
+/// full (no heap allocation, no fallible error path for diagnostic summaries).
+const SummaryWriter = struct {
+    inner: std.Io.Writer,
+
+    fn init(buf: []u8) SummaryWriter {
+        return .{ .inner = .fixed(buf) };
+    }
+
+    fn writeAll(self: *SummaryWriter, bytes: []const u8) void {
+        self.inner.writeAll(bytes) catch |err| switch (err) {
+            error.WriteFailed => {},
+        };
+    }
+
+    fn writeByte(self: *SummaryWriter, byte: u8) void {
+        self.inner.writeByte(byte) catch |err| switch (err) {
+            error.WriteFailed => {},
+        };
+    }
+
+    fn print(self: *SummaryWriter, comptime fmt: []const u8, args: anytype) void {
+        self.inner.print(fmt, args) catch |err| switch (err) {
+            error.WriteFailed => {},
+        };
+    }
+
+    fn buffered(self: *const SummaryWriter) []const u8 {
+        return self.inner.buffered();
+    }
+};
+
+fn writeSafeToken(w: *SummaryWriter, raw: []const u8, max_bytes: usize) void {
     if (!std.unicode.utf8ValidateSlice(raw)) {
-        w.print("[binary:{d}B]", .{raw.len}) catch {};
+        w.print("[binary:{d}B]", .{raw.len});
         return;
     }
     const head = utf8BoundedPrefix(raw, max_bytes);
-    w.writeAll(head) catch {};
-    if (head.len < raw.len) w.writeAll("...") catch {};
+    w.writeAll(head);
+    if (head.len < raw.len) w.writeAll("...");
 }
 
-fn appendTruncatedLiteral(w: *std.Io.Writer, text: []const u8, redact: bool) void {
+fn appendTruncatedLiteral(w: *SummaryWriter, text: []const u8, redact: bool) void {
     if (redact) {
-        w.writeAll("[REDACTED]") catch {};
+        w.writeAll("[REDACTED]");
         return;
     }
     writeSafeToken(w, text, 48);
@@ -364,120 +396,120 @@ fn appendTruncatedLiteral(w: *std.Io.Writer, text: []const u8, redact: bool) voi
 /// Non-recursive, zero-heap-allocation query summarizer with sensitive literal redaction
 /// and strict UTF-8 codepoint-boundary truncation.
 pub fn summarizeSearchQuery(buf: *[640]u8, req: wire.types.Search, redact: bool) []const u8 {
-    var w: std.Io.Writer = .fixed(buf);
-    w.print("mode={s} limit={d}", .{ @tagName(req.mode), req.limit }) catch {};
+    var w = SummaryWriter.init(buf);
+    w.print("mode={s} limit={d}", .{ @tagName(req.mode), req.limit });
     if (req.kinds) |ks| {
-        w.writeAll(" kinds=[") catch {};
+        w.writeAll(" kinds=[");
         for (ks, 0..) |k, i| {
-            if (i != 0) w.writeByte(',') catch {};
+            if (i != 0) w.writeByte(',');
             if (i >= 4) {
-                w.writeAll("...") catch {};
+                w.writeAll("...");
                 break;
             }
             writeSafeToken(&w, k, 48);
         }
-        w.writeByte(']') catch {};
+        w.writeByte(']');
     }
-    w.writeAll(" query=") catch {};
+    w.writeAll(" query=");
     switch (req.query) {
-        .match_all => w.writeAll("match_all") catch {},
+        .match_all => w.writeAll("match_all"),
         .term => |t| {
-            w.writeAll("term(") catch {};
+            w.writeAll("term(");
             writeSafeToken(&w, t.field, 48);
-            w.writeByte(':') catch {};
+            w.writeByte(':');
             appendTruncatedLiteral(&w, t.value, redact);
-            w.writeByte(')') catch {};
+            w.writeByte(')');
         },
         .plan => |p| {
-            w.print("plan(nodes={d},ops=[", .{p.nodes.len}) catch {};
+            w.print("plan(nodes={d},ops=[", .{p.nodes.len});
             const cap = @min(p.nodes.len, 6);
             for (p.nodes[0..cap], 0..) |node, idx| {
-                if (idx != 0) w.writeByte(',') catch {};
+                if (idx != 0) w.writeByte(',');
                 switch (node) {
-                    .match_all => w.writeAll("match_all") catch {},
-                    .match_none => w.writeAll("match_none") catch {},
+                    .match_all => w.writeAll("match_all"),
+                    .match_none => w.writeAll("match_none"),
                     .term => |t| {
-                        w.writeAll("term(") catch {};
+                        w.writeAll("term(");
                         writeSafeToken(&w, t.field, 48);
-                        w.writeByte(':') catch {};
+                        w.writeByte(':');
                         appendTruncatedLiteral(&w, t.value, redact);
-                        w.writeByte(')') catch {};
+                        w.writeByte(')');
                     },
                     .phrase => |ph| {
-                        w.writeAll("phrase(") catch {};
+                        w.writeAll("phrase(");
                         writeSafeToken(&w, ph.field, 48);
-                        w.print(",terms={d},val=", .{ph.terms.len}) catch {};
+                        w.print(",terms={d},val=", .{ph.terms.len});
                         if (redact or ph.terms.len == 0) {
-                            w.writeAll("[REDACTED]") catch {};
+                            w.writeAll("[REDACTED]");
                         } else {
                             appendTruncatedLiteral(&w, ph.terms[0], false);
                         }
-                        w.writeByte(')') catch {};
+                        w.writeByte(')');
                     },
                     .expansion => |ex| {
-                        w.writeAll("expansion(") catch {};
+                        w.writeAll("expansion(");
                         writeSafeToken(&w, ex.field, 48);
-                        w.writeByte(':') catch {};
+                        w.writeByte(':');
                         appendTruncatedLiteral(&w, ex.text, redact);
-                        w.writeByte(')') catch {};
+                        w.writeByte(')');
                     },
                     .exists => |fname| {
-                        w.writeAll("exists(") catch {};
+                        w.writeAll("exists(");
                         writeSafeToken(&w, fname, 48);
-                        w.writeByte(')') catch {};
+                        w.writeByte(')');
                     },
-                    .boolean => |b| w.print("bool(m={d},s={d},mn={d})", .{ b.must.len, b.should.len, b.must_not.len }) catch {},
+                    .boolean => |b| w.print("bool(m={d},s={d},mn={d})", .{ b.must.len, b.should.len, b.must_not.len }),
                     .numeric_range => |nr| {
-                        w.writeAll("num_range(") catch {};
+                        w.writeAll("num_range(");
                         writeSafeToken(&w, nr.field, 48);
-                        w.print(":{s})", .{if (redact) "[REDACTED]" else "bounded"}) catch {};
+                        w.print(":{s})", .{if (redact) "[REDACTED]" else "bounded"});
                     },
                     .ip_range => |ir| {
-                        w.writeAll("ip_range(") catch {};
+                        w.writeAll("ip_range(");
                         writeSafeToken(&w, ir.field, 48);
-                        w.print(":{s})", .{if (redact) "[REDACTED]" else "bounded"}) catch {};
+                        w.print(":{s})", .{if (redact) "[REDACTED]" else "bounded"});
                     },
-                    else => w.print("{s}", .{@tagName(node)}) catch {},
+                    else => w.print("{s}", .{@tagName(node)}),
                 }
             }
-            if (p.nodes.len > cap) w.writeAll(",...") catch {};
-            w.writeAll("])") catch {};
+            if (p.nodes.len > cap) w.writeAll(",...");
+            w.writeAll("])");
         },
     }
     if (req.vector) |vec| {
-        w.writeAll(" vector(field=") catch {};
+        w.writeAll(" vector(field=");
         writeSafeToken(&w, vec.field, 48);
-        w.writeAll(",payload=[REDACTED])") catch {};
+        w.writeAll(",payload=[REDACTED])");
     }
     if (req.window) |win| {
-        w.print(" window(branches={d},rerank={d})", .{ win.branches.len, win.rerank.len }) catch {};
+        w.print(" window(branches={d},rerank={d})", .{ win.branches.len, win.rerank.len });
     }
     if (!req.relations.empty()) {
-        w.print(" relations(stages={d},slots={d})", .{ req.relations.stages.len, req.relations.slots.len }) catch {};
+        w.print(" relations(stages={d},slots={d})", .{ req.relations.stages.len, req.relations.slots.len });
     }
     if (req.analytics.aggregates.len != 0 or req.analytics.collapse != null) {
-        w.print(" analytics(aggs={d},collapse={s})", .{ req.analytics.aggregates.len, if (req.analytics.collapse != null) "true" else "false" }) catch {};
+        w.print(" analytics(aggs={d},collapse={s})", .{ req.analytics.aggregates.len, if (req.analytics.collapse != null) "true" else "false" });
     }
     return utf8BoundedPrefix(w.buffered(), buf.len);
 }
 
 pub fn summarizeMutation(buf: *[256]u8, op: wire.types.Operation, kind: []const u8, key: []const u8, body_bytes: usize, redact: bool) []const u8 {
-    var w: std.Io.Writer = .fixed(buf);
-    w.print("op={s} kind=", .{@tagName(op)}) catch {};
+    var w = SummaryWriter.init(buf);
+    w.print("op={s} kind=", .{@tagName(op)});
     writeSafeToken(&w, kind, 48);
-    w.writeAll(" key=") catch {};
+    w.writeAll(" key=");
     appendTruncatedLiteral(&w, key, redact);
-    w.print(" input_bytes={d}", .{body_bytes}) catch {};
+    w.print(" input_bytes={d}", .{body_bytes});
     return utf8BoundedPrefix(w.buffered(), buf.len);
 }
 
 pub fn summarizeGetEntity(buf: *[256]u8, kind: []const u8, key: []const u8, input_bytes: usize, redact: bool) []const u8 {
-    var w: std.Io.Writer = .fixed(buf);
-    w.writeAll("op=get_entity kind=") catch {};
+    var w = SummaryWriter.init(buf);
+    w.writeAll("op=get_entity kind=");
     writeSafeToken(&w, kind, 48);
-    w.writeAll(" key=") catch {};
+    w.writeAll(" key=");
     appendTruncatedLiteral(&w, key, redact);
-    w.print(" input_bytes={d}", .{input_bytes}) catch {};
+    w.print(" input_bytes={d}", .{input_bytes});
     return utf8BoundedPrefix(w.buffered(), buf.len);
 }
 

@@ -8,6 +8,7 @@
 //! - Zero edits to `src/core/`; reuses `cluster_rebalance.stageBundleOnVoters`, `awaitShardLeader`,
 //!   `unmountShardOnVoters`, `broadcastMetaSyncWithClosed`, and `cluster_control.runSchemaEvolution`.
 const std = @import("std");
+const waitTimeoutNs = @import("node_components.zig").waitTimeoutNs;
 const A = std.mem.Allocator;
 const envs = @import("../../runtime/environment.zig");
 const t = @import("../consensus/types.zig");
@@ -468,9 +469,7 @@ fn forwardCollectionMutationToMetaLeader(
         if (now2 >= deadline) return error.ShardUnavailable;
         self.raft_lock.lockUncancelable(self.io);
         if (!self.stopping.load(.acquire)) {
-            self.raft_cond.waitTimeout(self.io, &self.raft_lock, .{
-                .duration = .{ .raw = .fromNanoseconds(@intCast(@min(deadline - now2, 25 * std.time.ns_per_ms))), .clock = .awake },
-            }) catch {};
+            waitTimeoutNs(&self.raft_cond, self.io, &self.raft_lock, @min(deadline - now2, 25 * std.time.ns_per_ms));
         }
         self.raft_lock.unlock(self.io);
     }

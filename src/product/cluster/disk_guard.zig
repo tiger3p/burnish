@@ -15,6 +15,7 @@
 //!   (never on single-threaded `raftLoop`!), keeping `isFloodStage()`, `stage()`,
 //!   `requestRefresh()`, and `snapshot()` O(1) and non-blocking.
 const std = @import("std");
+const waitTimeoutNs = @import("node_components.zig").waitTimeoutNs;
 const builtin = @import("builtin");
 
 const StatVfs = if (builtin.os.tag.isDarwin()) extern struct {
@@ -414,9 +415,7 @@ pub const DiskGuard = struct {
                     200 * std.time.ns_per_ms
                 else
                     1000 * std.time.ns_per_ms;
-                self.wake_cond.waitTimeout(self.io, &self.wake_lock, .{
-                    .duration = .{ .raw = .fromNanoseconds(@intCast(interval_ns)), .clock = .awake },
-                }) catch {};
+                waitTimeoutNs(&self.wake_cond, self.io, &self.wake_lock, interval_ns);
                 explicit_wake = self.wake_requested;
             }
             const stop_now = self.stopping;

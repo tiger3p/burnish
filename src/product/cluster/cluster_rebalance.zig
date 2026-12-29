@@ -1142,9 +1142,7 @@ pub fn pullShardSnapshotToDir(
         const wait_ns: u64 = @min(@as(u64, @intCast(deadline - now2)), 25 * std.time.ns_per_ms);
         self.raft_lock.lockUncancelable(self.io);
         if (!self.stopping.load(.acquire)) {
-            self.raft_cond.waitTimeout(self.io, &self.raft_lock, .{
-                .duration = .{ .raw = .fromNanoseconds(@intCast(wait_ns)), .clock = .awake },
-            }) catch {};
+            node_components.waitTimeoutNs(&self.raft_cond, self.io, &self.raft_lock, wait_ns);
         }
         self.raft_lock.unlock(self.io);
     }
@@ -1277,9 +1275,7 @@ pub fn waitLocalLeaderCaughtUp(
                 const now = std.Io.Clock.awake.now(self.io).nanoseconds;
                 if (now >= deadline) return error.ShardUnavailable;
                 const rem: u64 = @min(@as(u64, @intCast(deadline - now)), 25 * std.time.ns_per_ms);
-                self.raft_cond.waitTimeout(self.io, &self.raft_lock, .{
-                    .duration = .{ .raw = .fromNanoseconds(@intCast(rem)), .clock = .awake },
-                }) catch {};
+                node_components.waitTimeoutNs(&self.raft_cond, self.io, &self.raft_lock, rem);
             }
         }
         if (caught_up) break;
@@ -1430,9 +1426,7 @@ pub fn quiesceLocalShardForPull(self: *ClusterNode, shard_id: u64, min_freeze_in
         const rem: u64 = @min(@as(u64, @intCast(deadline - now)), 15 * std.time.ns_per_ms);
         self.raft_lock.lockUncancelable(self.io);
         if (!self.stopping.load(.acquire)) {
-            self.raft_cond.waitTimeout(self.io, &self.raft_lock, .{
-                .duration = .{ .raw = .fromNanoseconds(@intCast(rem)), .clock = .awake },
-            }) catch {};
+            node_components.waitTimeoutNs(&self.raft_cond, self.io, &self.raft_lock, rem);
         }
         self.raft_lock.unlock(self.io);
     }
@@ -1554,9 +1548,7 @@ pub fn awaitShardLeader(self: *ClusterNode, shard_id: u64, voters: []const t.Nod
         const rem: u64 = @min(@as(u64, @intCast(deadline - now)), 25 * std.time.ns_per_ms);
         self.raft_lock.lockUncancelable(self.io);
         if (!self.stopping.load(.acquire)) {
-            self.raft_cond.waitTimeout(self.io, &self.raft_lock, .{
-                .duration = .{ .raw = .fromNanoseconds(@intCast(rem)), .clock = .awake },
-            }) catch {};
+            node_components.waitTimeoutNs(&self.raft_cond, self.io, &self.raft_lock, rem);
         }
         self.raft_lock.unlock(self.io);
     }
@@ -2145,9 +2137,7 @@ fn stepDownFencedGroupLeader(self: *ClusterNode, gid: t.GroupId, voters: []const
         while (!self.stopping.load(.acquire) and self.raft_host.isLeader(gid)) {
             const now2 = std.Io.Clock.awake.now(self.io).nanoseconds;
             if (now2 >= wait_until) break;
-            self.raft_cond.waitTimeout(self.io, &self.raft_lock, .{
-                .duration = .{ .raw = .fromNanoseconds(@intCast(@min(wait_until - now2, 25 * std.time.ns_per_ms))), .clock = .awake },
-            }) catch {};
+            node_components.waitTimeoutNs(&self.raft_cond, self.io, &self.raft_lock, @min(wait_until - now2, 25 * std.time.ns_per_ms));
         }
         const done_now = !self.raft_host.isLeader(gid);
         self.raft_lock.unlock(self.io);
@@ -2240,9 +2230,7 @@ pub fn recoverFencedShard(self: *ClusterNode, shard_id: u64, timeout_ns: u64) !c
                 std.log.warn("ClusterNode recoverFencedShard shard={d} stepDown failed: {s}", .{ shard_id, @errorName(err) });
                 self.raft_lock.lockUncancelable(self.io);
                 if (!self.stopping.load(.acquire)) {
-                    self.raft_cond.waitTimeout(self.io, &self.raft_lock, .{
-                        .duration = .{ .raw = .fromNanoseconds(50 * std.time.ns_per_ms), .clock = .awake },
-                    }) catch {};
+                    node_components.waitTimeoutNs(&self.raft_cond, self.io, &self.raft_lock, 50 * std.time.ns_per_ms);
                 }
                 self.raft_lock.unlock(self.io);
             };
@@ -2301,9 +2289,7 @@ pub fn recoverFencedShard(self: *ClusterNode, shard_id: u64, timeout_ns: u64) !c
         const pulled = pulled_opt orelse {
             self.raft_lock.lockUncancelable(self.io);
             if (!self.stopping.load(.acquire)) {
-                self.raft_cond.waitTimeout(self.io, &self.raft_lock, .{
-                    .duration = .{ .raw = .fromNanoseconds(50 * std.time.ns_per_ms), .clock = .awake },
-                }) catch {};
+                node_components.waitTimeoutNs(&self.raft_cond, self.io, &self.raft_lock, 50 * std.time.ns_per_ms);
             }
             self.raft_lock.unlock(self.io);
             continue;
@@ -2401,9 +2387,7 @@ pub fn recoverFencedShard(self: *ClusterNode, shard_id: u64, timeout_ns: u64) !c
             saw_stale = true;
             self.raft_lock.lockUncancelable(self.io);
             if (!self.stopping.load(.acquire)) {
-                self.raft_cond.waitTimeout(self.io, &self.raft_lock, .{
-                    .duration = .{ .raw = .fromNanoseconds(30 * std.time.ns_per_ms), .clock = .awake },
-                }) catch {};
+                node_components.waitTimeoutNs(&self.raft_cond, self.io, &self.raft_lock, 30 * std.time.ns_per_ms);
             }
             self.raft_lock.unlock(self.io);
             continue;

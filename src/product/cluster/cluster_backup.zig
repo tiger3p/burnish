@@ -19,6 +19,7 @@
 //!   reconciles selected-`kind` cross-shard `BRSHDREV` in O(|E_old| + |E_new|) before
 //!   exposing restored topology, and cleans up all `0o600` staging directories on exit.
 const std = @import("std");
+const waitTimeoutNs = @import("node_components.zig").waitTimeoutNs;
 const A = std.mem.Allocator;
 const envs = @import("../../runtime/environment.zig");
 const t = @import("../consensus/types.zig");
@@ -482,9 +483,7 @@ pub fn commitTerminalBackupTask(self: *ClusterNode, rec: meta_state.BackupTaskRe
             const wait_ms: u64 = 50 * (@as(u64, attempt) + 1);
             self.raft_lock.lockUncancelable(self.io);
             if (!self.stopping.load(.acquire)) {
-                self.raft_cond.waitTimeout(self.io, &self.raft_lock, .{
-                    .duration = .{ .raw = .fromNanoseconds(@intCast(wait_ms * std.time.ns_per_ms)), .clock = .awake },
-                }) catch {};
+                waitTimeoutNs(&self.raft_cond, self.io, &self.raft_lock, wait_ms * std.time.ns_per_ms);
             }
             self.raft_lock.unlock(self.io);
             continue;
@@ -505,9 +504,7 @@ pub fn commitTerminalRestoreTask(self: *ClusterNode, rec: meta_state.RestoreTask
             const wait_ms: u64 = 50 * (@as(u64, attempt) + 1);
             self.raft_lock.lockUncancelable(self.io);
             if (!self.stopping.load(.acquire)) {
-                self.raft_cond.waitTimeout(self.io, &self.raft_lock, .{
-                    .duration = .{ .raw = .fromNanoseconds(@intCast(wait_ms * std.time.ns_per_ms)), .clock = .awake },
-                }) catch {};
+                waitTimeoutNs(&self.raft_cond, self.io, &self.raft_lock, wait_ms * std.time.ns_per_ms);
             }
             self.raft_lock.unlock(self.io);
             continue;

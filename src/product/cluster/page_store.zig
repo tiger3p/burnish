@@ -9,6 +9,7 @@
 //! - bounded cardinality, strict `max_bytes` replay-body cap with LRU eviction, and hard wall-clock TTL
 //!   enforced across lookup, join-wait, finish, and abort (`StaleCursor` on expiry/eviction/topology drift)
 const std = @import("std");
+const waitTimeoutNs = @import("node_components.zig").waitTimeoutNs;
 const A = std.mem.Allocator;
 const hlc = @import("../journal/hlc.zig");
 const Generation = @import("../read/generation.zig").Generation;
@@ -724,9 +725,7 @@ pub const PageStore = struct {
                     return error.StaleCursor;
                 }
                 const rem: u64 = @min(@as(u64, @intCast(held.expires_at - cur_now)), 50 * std.time.ns_per_ms);
-                held.cond.waitTimeout(self.io, &self.lock, .{
-                    .duration = .{ .raw = .fromNanoseconds(@intCast(rem)), .clock = .awake },
-                }) catch {};
+                waitTimeoutNs(&held.cond, self.io, &self.lock, rem);
             }
             const cur_now = std.Io.Clock.awake.now(self.io).nanoseconds;
             if (held.closed or cur_now >= held.expires_at) {

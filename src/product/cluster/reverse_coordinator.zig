@@ -14,6 +14,7 @@
 //!   `queue_lock`, or `leader_lock`) protecting `inflight_remote_rev`,
 //!   `active_rev_jobs`, `unacked_origins`, `fence_sticky_all`, and retry queues.
 const std = @import("std");
+const waitTimeoutNs = @import("node_components.zig").waitTimeoutNs;
 const A = std.mem.Allocator;
 const run = @import("../../runtime/executor.zig");
 const t = @import("../consensus/types.zig");
@@ -483,9 +484,7 @@ const ReverseShipJob = struct {
                     if (err == error.TopologyFrozen and !self.is_retry_probe and !origin_frozen and !node.rev.purging_atomic.load(.acquire) and attempt + 1 < max_attempts) {
                         node.rev.done_lock.lockUncancelable(node.io);
                         if (!node.stopping.load(.acquire)) {
-                            node.rev.done_cond.waitTimeout(node.io, &node.rev.done_lock, .{
-                                .duration = .{ .raw = .fromNanoseconds(@intCast(fg_backoff_ms * std.time.ns_per_ms)), .clock = .awake },
-                            }) catch {};
+                            waitTimeoutNs(&node.rev.done_cond, node.io, &node.rev.done_lock, fg_backoff_ms * std.time.ns_per_ms);
                         }
                         node.rev.done_lock.unlock(node.io);
                         fg_backoff_ms = @min(fg_backoff_ms * 2, 100);
@@ -539,9 +538,7 @@ const ReverseShipJob = struct {
                 }
                 node.rev.done_lock.lockUncancelable(node.io);
                 if (!node.stopping.load(.acquire)) {
-                    node.rev.done_cond.waitTimeout(node.io, &node.rev.done_lock, .{
-                        .duration = .{ .raw = .fromNanoseconds(@intCast(fg_backoff_ms * std.time.ns_per_ms)), .clock = .awake },
-                    }) catch {};
+                    waitTimeoutNs(&node.rev.done_cond, node.io, &node.rev.done_lock, fg_backoff_ms * std.time.ns_per_ms);
                 }
                 node.rev.done_lock.unlock(node.io);
                 fg_backoff_ms = @min(fg_backoff_ms * 2, 100);
@@ -1809,9 +1806,7 @@ pub fn waitQuiesceProgressTimeout(self: *ClusterNode, shard_id: u64, applied_ind
     self.rev.done_lock.lockUncancelable(self.io);
     defer self.rev.done_lock.unlock(self.io);
     if (self.stopping.load(.acquire) or isQuiesceSafeLocked(self, shard_id, applied_index, ignore_target_shard)) return;
-    self.rev.done_cond.waitTimeout(self.io, &self.rev.done_lock, .{
-        .duration = .{ .raw = .fromNanoseconds(@intCast(timeout_ns)), .clock = .awake },
-    }) catch {};
+    waitTimeoutNs(&self.rev.done_cond, self.io, &self.rev.done_lock, timeout_ns);
 }
 
 pub fn isCheckpointSafe(self: *ClusterNode, shard_id: u64, applied_index: u64) bool {
@@ -1835,9 +1830,7 @@ pub fn waitCheckpointProgressTimeout(self: *ClusterNode, shard_id: u64, applied_
     self.rev.done_lock.lockUncancelable(self.io);
     defer self.rev.done_lock.unlock(self.io);
     if (self.stopping.load(.acquire) or isCheckpointSafeLocked(self, shard_id, applied_index)) return;
-    self.rev.done_cond.waitTimeout(self.io, &self.rev.done_lock, .{
-        .duration = .{ .raw = .fromNanoseconds(@intCast(timeout_ns)), .clock = .awake },
-    }) catch {};
+    waitTimeoutNs(&self.rev.done_cond, self.io, &self.rev.done_lock, timeout_ns);
 }
 
 pub fn isCheckpointSafeCb(ctx: *anyopaque, shard_id: u64, applied_index: u64) bool {

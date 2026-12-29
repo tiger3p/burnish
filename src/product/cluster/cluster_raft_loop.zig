@@ -1,5 +1,6 @@
 //! ClusterNode Multi-Raft Loop, Proposal Batching, Commit Drain, ShardApplyJob & Checkpointing (`ZS-320`).
 const std = @import("std");
+const waitTimeoutNs = @import("node_components.zig").waitTimeoutNs;
 const A = std.mem.Allocator;
 const run = @import("../../runtime/executor.zig");
 const runtime_parallel = @import("../../runtime/parallel.zig");
@@ -736,9 +737,7 @@ pub fn raftLoop(self: *ClusterNode) void {
             self.queue_lock.lockUncancelable(self.io);
             while (!self.stopping.load(.acquire) and now_e < wal_enospc_backoff_until and self.pending_proposals.items.len == 0) {
                 const rem_ns: u64 = @intCast(wal_enospc_backoff_until - now_e);
-                self.queue_cond.waitTimeout(self.io, &self.queue_lock, .{
-                    .duration = .{ .raw = .fromNanoseconds(@intCast(rem_ns)), .clock = .awake },
-                }) catch {};
+                waitTimeoutNs(&self.queue_cond, self.io, &self.queue_lock, rem_ns);
                 now_e = std.Io.Clock.awake.now(self.io).nanoseconds;
             }
             if (self.stopping.load(.acquire)) {
@@ -788,9 +787,7 @@ pub fn raftLoop(self: *ClusterNode) void {
                 self.inbound_raft.items.len != 0;
             if (!has_work and now < next_tick) {
                 const wait_ns: u64 = @intCast(next_tick - now);
-                self.queue_cond.waitTimeout(self.io, &self.queue_lock, .{
-                    .duration = .{ .raw = .fromNanoseconds(@intCast(wait_ns)), .clock = .awake },
-                }) catch {};
+                waitTimeoutNs(&self.queue_cond, self.io, &self.queue_lock, wait_ns);
             }
             const was_rev_flush = self.rev_flush_requested;
             self.rev_flush_requested = false;
@@ -2270,9 +2267,7 @@ pub fn submitToShardLeaderDurable(
         const now = std.Io.Clock.awake.now(self.io).nanoseconds;
         if (now >= deadline) return error.ShardUnavailable;
         self.raft_lock.lockUncancelable(self.io);
-        self.raft_cond.waitTimeout(self.io, &self.raft_lock, .{
-            .duration = .{ .raw = .fromNanoseconds(20 * std.time.ns_per_ms), .clock = .awake },
-        }) catch {};
+        waitTimeoutNs(&self.raft_cond, self.io, &self.raft_lock, 20 * std.time.ns_per_ms);
         self.raft_lock.unlock(self.io);
     }
 }

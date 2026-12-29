@@ -4,6 +4,7 @@
 //! management thread lifecycle across `cluster_control`, `cluster_backup`, and
 //! `cluster_lifecycle`.
 const std = @import("std");
+const waitTimeoutNs = @import("node_components.zig").waitTimeoutNs;
 const t = @import("../consensus/types.zig");
 const meta_state = @import("meta_state.zig");
 const cluster_node = @import("cluster_node.zig");
@@ -68,9 +69,7 @@ pub fn waitMetaStep(
     const rem: u64 = @min(@as(u64, @intCast(deadline_ns - now)), poll_interval_ns);
     node.shutdown_lock.lockUncancelable(node.io);
     if (!cancelled.load(.acquire) and !node.stopping.load(.acquire)) {
-        node.shutdown_cond.waitTimeout(node.io, &node.shutdown_lock, .{
-            .duration = .{ .raw = .fromNanoseconds(@intCast(rem)), .clock = .awake },
-        }) catch {};
+        waitTimeoutNs(&node.shutdown_cond, node.io, &node.shutdown_lock, rem);
     }
     node.shutdown_lock.unlock(node.io);
     if (cancelled.load(.acquire)) return error.Cancelled;

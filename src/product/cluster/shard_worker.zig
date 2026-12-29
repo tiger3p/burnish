@@ -17,6 +17,7 @@
 //!   segments immediately in O(1).
 //! - `.fresh` / `.at_least` queries block on `std.Io.Condition` (zero polling/sleep).
 const std = @import("std");
+const waitTimeoutNs = @import("node_components.zig").waitTimeoutNs;
 const A = std.mem.Allocator;
 const envs = @import("../../runtime/environment.zig");
 const t = @import("../consensus/types.zig");
@@ -1000,9 +1001,7 @@ pub const ShardWorker = struct {
         if (self.apply.pending_bytes <= max_bytes) return;
         const low_water = max_bytes / 2;
         while (self.apply.pending_bytes > low_water and !stopping.load(.acquire)) {
-            self.apply.cond.waitTimeout(self.io, &self.apply.lock, .{
-                .duration = .{ .raw = .fromNanoseconds(50 * std.time.ns_per_ms), .clock = .awake },
-            }) catch {};
+            waitTimeoutNs(&self.apply.cond, self.io, &self.apply.lock, 50 * std.time.ns_per_ms);
         }
     }
 
@@ -1202,9 +1201,7 @@ pub const ShardWorker = struct {
             self.apply.lock.lockUncancelable(self.io);
             const cur = self.schemaApplyStatus(expected_fp);
             if (cur == .pending and !self.stopping.load(.acquire) and !self.unmounted.load(.acquire)) {
-                self.apply.cond.waitTimeout(self.io, &self.apply.lock, .{
-                    .duration = .{ .raw = .fromNanoseconds(@intCast(rem)), .clock = .awake },
-                }) catch {};
+                waitTimeoutNs(&self.apply.cond, self.io, &self.apply.lock, rem);
             }
             self.apply.lock.unlock(self.io);
         }

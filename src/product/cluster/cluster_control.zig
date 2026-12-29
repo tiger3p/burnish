@@ -10,6 +10,7 @@
 //! - `Meta-Raft` voter/learner membership changes (`begin_membership` / `get_membership`)
 //! - Shard leadership transfer (`begin_owner` / `get_owner`)
 const std = @import("std");
+const waitTimeoutNs = @import("node_components.zig").waitTimeoutNs;
 const envs = @import("../../runtime/environment.zig");
 const t = @import("../consensus/types.zig");
 const durability = @import("../journal/durability.zig");
@@ -187,9 +188,7 @@ pub fn submitToMetaLeader(self: *ClusterNode, cmd: *t.Buffer, timeout_ns: u64) !
         if (now2 >= deadline) return error.ShardUnavailable;
         self.raft_lock.lockUncancelable(self.io);
         if (!self.stopping.load(.acquire)) {
-            self.raft_cond.waitTimeout(self.io, &self.raft_lock, .{
-                .duration = .{ .raw = .fromNanoseconds(@intCast(@min(deadline - now2, 20 * std.time.ns_per_ms))), .clock = .awake },
-            }) catch {};
+            waitTimeoutNs(&self.raft_cond, self.io, &self.raft_lock, @min(deadline - now2, 20 * std.time.ns_per_ms));
         }
         self.raft_lock.unlock(self.io);
     }
@@ -537,9 +536,7 @@ fn waitTargetCaughtUp(self: *ClusterNode, gid: t.GroupId, voters: []const t.Node
         if (std.Io.Clock.awake.now(self.io).nanoseconds >= deadline) return;
         self.raft_lock.lockUncancelable(self.io);
         if (!self.stopping.load(.acquire)) {
-            self.raft_cond.waitTimeout(self.io, &self.raft_lock, .{
-                .duration = .{ .raw = .fromNanoseconds(25 * std.time.ns_per_ms), .clock = .awake },
-            }) catch {};
+            waitTimeoutNs(&self.raft_cond, self.io, &self.raft_lock, 25 * std.time.ns_per_ms);
         }
         self.raft_lock.unlock(self.io);
     }
@@ -604,9 +601,7 @@ fn driveGroupConfiguration(
         if (now >= deadline) return error.DeadlineExceeded;
         self.raft_lock.lockUncancelable(self.io);
         if (!self.stopping.load(.acquire)) {
-            self.raft_cond.waitTimeout(self.io, &self.raft_lock, .{
-                .duration = .{ .raw = .fromNanoseconds(25 * std.time.ns_per_ms), .clock = .awake },
-            }) catch {};
+            waitTimeoutNs(&self.raft_cond, self.io, &self.raft_lock, 25 * std.time.ns_per_ms);
         }
         self.raft_lock.unlock(self.io);
     }
@@ -888,9 +883,7 @@ fn validateSchemaOnTargetShards(
             if (!saw_stale) {
                 self.raft_lock.lockUncancelable(self.io);
                 if (!self.stopping.load(.acquire)) {
-                    self.raft_cond.waitTimeout(self.io, &self.raft_lock, .{
-                        .duration = .{ .raw = .fromNanoseconds(100 * std.time.ns_per_ms), .clock = .awake },
-                    }) catch {};
+                    waitTimeoutNs(&self.raft_cond, self.io, &self.raft_lock, 100 * std.time.ns_per_ms);
                 }
                 self.raft_lock.unlock(self.io);
             }
@@ -1097,9 +1090,7 @@ fn finishClosedSchemaEvolution(
         } else {
             self.raft_lock.lockUncancelable(self.io);
             if (!self.stopping.load(.acquire)) {
-                self.raft_cond.waitTimeout(self.io, &self.raft_lock, .{
-                    .duration = .{ .raw = .fromNanoseconds(50 * std.time.ns_per_ms), .clock = .awake },
-                }) catch {};
+                waitTimeoutNs(&self.raft_cond, self.io, &self.raft_lock, 50 * std.time.ns_per_ms);
             }
             self.raft_lock.unlock(self.io);
         }
@@ -3921,9 +3912,7 @@ pub fn handleOwner(self: *ClusterNode, out_env: *envs.Environment, call: *const 
                 if (now_ns >= deadline) return error.DeadlineExceeded;
                 self.raft_lock.lockUncancelable(self.io);
                 if (!self.stopping.load(.acquire)) {
-                    self.raft_cond.waitTimeout(self.io, &self.raft_lock, .{
-                        .duration = .{ .raw = .fromNanoseconds(30 * std.time.ns_per_ms), .clock = .awake },
-                    }) catch {};
+                    waitTimeoutNs(&self.raft_cond, self.io, &self.raft_lock, 30 * std.time.ns_per_ms);
                 }
                 self.raft_lock.unlock(self.io);
             }
