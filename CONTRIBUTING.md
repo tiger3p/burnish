@@ -29,6 +29,10 @@ zig build test-product-e2e --summary all
 zig build
 ```
 
+## AI Assistance
+
+If you used AI coding tools while preparing a pull request, please mention it in the PR description and ensure you understand and have tested every line you submit.
+
 ## License
 
 Contributions to MIT-licensed directories are licensed under [MIT](LICENSES/MIT.txt); contributions to server/CLI/gateway/UI directories are licensed under [PolyForm-Shield-1.0.0](LICENSES/PolyForm-Shield-1.0.0.txt) (see [LICENSING.md](LICENSING.md)).

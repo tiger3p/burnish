@@ -198,6 +198,8 @@ zig build test-raft-dst -Dseeds=100 -Dhost-seeds=32
 
 피드백, 이슈 제보, PR 모두 환영합니다. [`CONTRIBUTING.md`](CONTRIBUTING.md)를 참고해 주세요.
 
+*개발 참고: 이 프로젝트는 AI 코딩 도구의 도움을 받아 개발했으며, 설계 판단과 테스트·벤치마크 검증은 작성자가 직접 검토하고 실행했습니다.*
+
 ---
 
 ## 라이선스

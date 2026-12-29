@@ -198,6 +198,8 @@ zig build test-raft-dst -Dseeds=100 -Dhost-seeds=32
 
 Feedback, issue reports, and contributions are welcome. See [`CONTRIBUTING.md`](CONTRIBUTING.md).
 
+*Development note: Built with AI coding assistance; design decisions, tests, and benchmarks are reviewed and run by the author.*
+
 ---
 
 ## License
