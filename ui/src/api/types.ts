@@ -162,27 +162,31 @@ export interface IncludedEntity {
 }
 
 export interface AggregateBucket {
-  value: unknown;
-  documents: number;
+  key: unknown;
+  doc_count: number;
+  value_count?: number;
+  aggs?: Record<string, AggregateResultItem>;
 }
 
 export interface AggregateResultItem {
-  documents: number;
-  missing: number;
-  count: number;
-  min: unknown;
-  max: unknown;
-  sum: number | null;
-  average: number | null;
-  terms: AggregateBucket[];
-  cardinality?: number;
+  matched_docs?: number;
+  missing_docs?: number;
+  count?: number;
+  min?: unknown;
+  max?: unknown;
+  sum?: number | null;
+  avg?: number | null;
+  value?: number | null;
+  approximate?: boolean;
+  buckets?: AggregateBucket[];
+  [extra: string]: unknown;
 }
 
 export interface InnerHitItem {
   offset: number;
   row_index?: number;
   sort?: unknown[];
-  _source?: unknown;
+  source?: unknown;
 }
 
 export interface InnerHitGroup {
@@ -199,7 +203,7 @@ export interface SearchHit {
   values?: Record<string, unknown> | unknown[];
   collapse_key?: unknown;
   inner_hits?: Record<string, InnerHitGroup>;
-  _source?: {
+  source?: {
     fields?: Record<string, unknown>;
     references?: Record<string, Array<{ kind: string; key: string }>>;
     [k: string]: unknown;

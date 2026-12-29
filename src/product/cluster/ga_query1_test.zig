@@ -781,7 +781,7 @@ test "GA-QUERY-1 E2E: 3-node multi-shard Point-GET lifecycle, distributed _sourc
         defer parsed.deinit();
         try std.testing.expectEqual(true, parsed.value.object.get("found").?.bool);
         try std.testing.expectEqualStrings(high_keys[0], parsed.value.object.get("key").?.string);
-        const fobj = parsed.value.object.get("_source").?.object.get("fields").?.object;
+        const fobj = parsed.value.object.get("source").?.object.get("fields").?.object;
         try std.testing.expectEqual(@as(usize, 2), fobj.count());
         try std.testing.expectEqualStrings("Shard High Match A", fobj.get("title").?.string);
         try std.testing.expectEqual(@as(i64, 200), fobj.get("views").?.integer);
@@ -830,7 +830,7 @@ test "GA-QUERY-1 E2E: 3-node multi-shard Point-GET lifecycle, distributed _sourc
         const hits = parsed.value.object.get("hits").?.array.items;
         try std.testing.expectEqual(@as(usize, 3), hits.len);
         const h0 = hits[0].object;
-        try std.testing.expect(h0.get("_source").?.object.get("fields").?.object.get("title") != null);
+        try std.testing.expect(h0.get("source").?.object.get("fields").?.object.get("title") != null);
         const hl0 = h0.get("highlight").?.object.get("body").?.array.items[0].object.get("html").?.string;
         try std.testing.expect(std.mem.indexOf(u8, hl0, "<mark>burnish</mark>") != null);
         const exp0 = h0.get("explanation").?.object;

@@ -593,7 +593,10 @@ fn prevalidateByQuerySchemas(
         const sch = try self.retainSchema(k);
         defer sch.release();
         const stripped = try relation_expand.stripRelationNodesForInspect(aa, query);
-        const lowered = try analyzed.lowerQuery(aa, sch, stripped.query);
+        var lowered = try analyzed.lowerQuery(aa, sch, stripped.query);
+        var dummy_exps: std.ArrayList(logical.Query) = .empty;
+        const prefs = try analyzed.collectPositionsPatterns(aa, lowered, &dummy_exps);
+        if (prefs.len != 0) lowered = try analyzed.rewritePositionsPatterns(aa, sch, lowered, prefs, &.{});
         _ = try predicate.lowerWith(aa, sch, lowered, self.similarities.entries);
     }
     if (!relations_plan.empty()) {
@@ -605,7 +608,10 @@ fn prevalidateByQuerySchemas(
                 const sch = try self.retainSchema(st.target_kind);
                 defer sch.release();
                 if (st.query) |qp| {
-                    const lowered = try analyzed.lowerQuery(aa, sch, .{ .plan = qp });
+                    var lowered = try analyzed.lowerQuery(aa, sch, .{ .plan = qp });
+                    var dummy_exps: std.ArrayList(logical.Query) = .empty;
+                    const prefs = try analyzed.collectPositionsPatterns(aa, lowered, &dummy_exps);
+                    if (prefs.len != 0) lowered = try analyzed.rewritePositionsPatterns(aa, sch, lowered, prefs, &.{});
                     _ = try predicate.lowerWith(aa, sch, lowered, self.similarities.entries);
                 }
                 if (!st.values.empty()) {
@@ -618,7 +624,10 @@ fn prevalidateByQuerySchemas(
                     const sch = try self.retainSchema(tk);
                     defer sch.release();
                     if (st.query) |qp| {
-                        const lowered = try analyzed.lowerQuery(aa, sch, .{ .plan = qp });
+                        var lowered = try analyzed.lowerQuery(aa, sch, .{ .plan = qp });
+                        var dummy_exps: std.ArrayList(logical.Query) = .empty;
+                        const prefs = try analyzed.collectPositionsPatterns(aa, lowered, &dummy_exps);
+                        if (prefs.len != 0) lowered = try analyzed.rewritePositionsPatterns(aa, sch, lowered, prefs, &.{});
                         _ = try predicate.lowerWith(aa, sch, lowered, self.similarities.entries);
                     }
                     if (!st.values.empty()) {

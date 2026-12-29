@@ -246,6 +246,22 @@ fn compileRelExpr(c: *Compiler, o: std.json.ObjectMap, allow_rel: bool, depth: u
         },
     }
 
+    {
+        var cur: ?u32 = stage_idx;
+        while (cur) |si| {
+            const st = c.stages.items[si];
+            if (st.target_kind.len == 0) {
+                if (st.target_kinds.len > 1) {
+                    common.recordDiagKey("rel", "'rel' reduction requires a single explicit target kind on every hop; narrow 'targets' to 1 kind (e.g. \"targets\": [\"{s}\"])", .{st.target_kinds[0]});
+                } else {
+                    common.recordDiagKey("rel", "'rel' reduction requires an explicit single target kind on every hop (e.g. \"targets\": [\"<kind>\"])", .{});
+                }
+                return error.InvalidDsl;
+            }
+            cur = st.input;
+        }
+    }
+
     const pop: @FieldType(search_relations.Slot, "population") = if (o.get("population")) |pv| blk: {
         const ps = PathScope.push("population");
         defer ps.pop();
@@ -1071,6 +1087,10 @@ pub fn compileSort(c: *Compiler, val: std.json.Value) !void {
         } else {
             const ps = PathScope.push("by");
             defer ps.pop();
+            if (by_val != .object) {
+                common.recordDiag("sort.by requires a field or expression object such as {{\"field\": \"price\"}} or {{\"var\": \"score\"}}", .{});
+                return error.InvalidDsl;
+            }
             const b = try compileBinding(c, &c.root_values, by_val, true, 0);
             try c.order.append(c.sa, .{ .key = .{ .value = b }, .desc = desc, .missing_first = missing_first });
         }
@@ -1087,6 +1107,10 @@ pub fn compileCollapse(c: *Compiler, val: std.json.Value) !void {
     const b = blk: {
         const ps = PathScope.push("by");
         defer ps.pop();
+        if (by_val != .object) {
+            common.recordDiag("collapse.by requires a field or expression object such as {{\"field\": \"author_id\"}}", .{});
+            return error.InvalidDsl;
+        }
         break :blk try compileBinding(c, &c.root_values, by_val, true, 0);
     };
     const inner_hits: u32 = if (co.get("inner_hits")) |ih| try common.expectU32(ih) else 1;

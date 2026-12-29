@@ -6,6 +6,7 @@ const model = @import("wimble_kernel").query.model;
 const schema_mod = @import("wimble_kernel").model.schema;
 const typed = @import("wimble_kernel").values.typed;
 const nested = @import("wimble_kernel").json.nested;
+const core_analysis = @import("wimble_kernel").analysis.analyzer;
 const geo = @import("wimble_kernel").spatial.geo;
 const shape = @import("wimble_kernel").spatial.shape;
 const execution = @import("wimble_kernel").runtime.execution;
@@ -58,7 +59,7 @@ fn children(a: A, nodes: []const nested.Filter, refs: []const u32) ![]const nest
     for (refs, out) |ref, *v| v.* = nodes[ref];
     return out;
 }
-fn json(a: A, q: raw.JsonNested, fid: u16) !model.Node {
+fn json(a: A, schema: *const Schema, q: raw.JsonNested, fid: u16) !model.Node {
     const used = try a.alloc(bool, q.nodes.len);
     @memset(used, false);
     used[q.root] = true;
@@ -74,6 +75,8 @@ fn json(a: A, q: raw.JsonNested, fid: u16) !model.Node {
             else => {},
         }
     }
+    const ns = schema.native.borrow();
+    const def = ns.field(fid);
     const nodes = try a.alloc(nested.Filter, q.nodes.len);
     for (q.nodes, used, nodes) |v, needed, *out| {
         try execution.charge(1);
@@ -81,6 +84,26 @@ fn json(a: A, q: raw.JsonNested, fid: u16) !model.Node {
         out.* = switch (v) {
             .path => |p| .{ .path = try convert(nested.Path, a, p) },
             .text => |p| .{ .text = try convert(nested.Text, a, p) },
+            .analyzed_text => |p| blk_at: {
+                if (!def.json_options.analyzed_strings) return error.InvalidQuery;
+                const analyzer = try ns.configureAnalyzer(a, def);
+                const toks = try core_analysis.tokenizeAll(a, &analyzer, p.text);
+                if (toks.len == 0) {
+                    // Analyzer produced 0 tokens (e.g. punctuation/stopwords only): match nothing.
+                    break :blk_at .{ .boolean = .{ .shoulds = &.{}, .minimum_should_match = 1 } };
+                }
+                const terms = try a.alloc([]const u8, toks.len);
+                for (toks, terms) |tok, *dst| dst.* = try a.dupe(u8, tok.text);
+                break :blk_at .{ .text = .{
+                    .path = p.path,
+                    .terms = terms,
+                    .mode = switch (p.mode) {
+                        .all => .all,
+                        .any => .any,
+                        .phrase => .phrase,
+                    },
+                } };
+            },
             .nested => |p| .{ .nested = .{ .path = p.path, .filter = &nodes[p.filter] } },
             .boolean => |p| .{ .boolean = .{ .musts = try children(a, nodes, p.musts), .shoulds = try children(a, nodes, p.shoulds), .must_nots = try children(a, nodes, p.must_nots), .minimum_should_match = p.minimum_should_match } },
         };
@@ -89,7 +112,7 @@ fn json(a: A, q: raw.JsonNested, fid: u16) !model.Node {
 }
 pub fn lowerJsonNested(a: A, schema: *const Schema, q: raw.JsonNested) !?nested.Query {
     const fid = (try field(schema, q.field, .json)) orelse return null;
-    const node = try json(a, q, fid);
+    const node = try json(a, schema, q, fid);
     return node.json_nested;
 }
 pub fn lower(a: A, schema: *const Schema, node: @import("../../protocol/search/query.zig").Node) !model.Node {
@@ -111,7 +134,7 @@ pub fn lower(a: A, schema: *const Schema, node: @import("../../protocol/search/q
         .geo_polygons => |v| if (try field(schema, v.field, .geo_point)) |fid| .{ .geo_polygons = .{ .field = fid, .polygons = try convert([]const geo.Polygon, a, v.polygons) } } else .match_none,
         .geo_shape => |v| if (try field(schema, v.field, .geo_shape)) |fid| .{ .geo_shape = .{ .field = fid, .input = .{ .geometry = try convert(shape.Shape, a, v.geometry) }, .relation = try convert(shape.Relation, a, v.relation) } } else .match_none,
         .json_path => |v| if (try field(schema, v.field, .json)) |fid| .{ .json_path = .{ .field = fid, .path = v.path, .predicate = try convert(@import("wimble_kernel").json.fields.Predicate, a, v.predicate) } } else .match_none,
-        .json_nested => |v| if (try field(schema, v.field, .json)) |fid| try json(a, v, fid) else .match_none,
+        .json_nested => |v| if (try field(schema, v.field, .json)) |fid| try json(a, schema, v, fid) else .match_none,
         else => unreachable,
     };
 }

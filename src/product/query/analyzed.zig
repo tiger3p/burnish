@@ -250,19 +250,24 @@ fn lowerAnalyzedMatch(b: *DagBuilder, schema: *const Schema, am: logical.Analyze
         i = j;
     }
 
-    if (pos_nodes.items.len == 1) {
-        if (am.minimum_should_match) |msm| if (msm > 1) return b.emit(.match_none);
-        return pos_nodes.items[0];
-    }
     if (am.operator == .and_op) {
+        if (am.minimum_should_match != null) return error.InvalidQuery;
+        if (pos_nodes.items.len == 1) return pos_nodes.items[0];
         return b.emit(.{ .boolean = .{ .must = pos_nodes.items } });
     }
-    const msm: ?u32 = if (am.minimum_should_match) |m| blk_m: {
-        if (m == 0) break :blk_m null;
+    if (am.minimum_should_match) |m| {
+        if (m == 0) {
+            const ma = try b.emit(.match_all);
+            return b.emit(.{ .boolean = .{
+                .filter = try b.a.dupe(u32, &.{ma}),
+                .should = pos_nodes.items,
+                .minimum_should_match = 0,
+            } });
+        }
         if (m > pos_nodes.items.len) return b.emit(.match_none);
-        break :blk_m m;
-    } else null;
-    return b.emit(.{ .boolean = .{ .should = pos_nodes.items, .minimum_should_match = msm } });
+    }
+    if (pos_nodes.items.len == 1) return pos_nodes.items[0];
+    return b.emit(.{ .boolean = .{ .should = pos_nodes.items, .minimum_should_match = am.minimum_should_match } });
 }
 
 fn lowerAnalyzedPhrase(b: *DagBuilder, schema: *const Schema, ap: logical.AnalyzedPhrase) !u32 {
@@ -406,19 +411,24 @@ fn lowerCrossFieldsMultiMatch(b: *DagBuilder, schema: *const Schema, mm: logical
     }
 
     if (term_clauses.items.len == 0) return b.emit(.match_none);
-    if (term_clauses.items.len == 1) {
-        if (mm.minimum_should_match) |msm| if (msm > 1) return b.emit(.match_none);
-        return term_clauses.items[0];
-    }
     if (mm.operator == .and_op) {
+        if (mm.minimum_should_match != null) return error.InvalidQuery;
+        if (term_clauses.items.len == 1) return term_clauses.items[0];
         return b.emit(.{ .boolean = .{ .must = term_clauses.items } });
     }
-    const msm: ?u32 = if (mm.minimum_should_match) |m| blk_m: {
-        if (m == 0) break :blk_m null;
+    if (mm.minimum_should_match) |m| {
+        if (m == 0) {
+            const ma = try b.emit(.match_all);
+            return b.emit(.{ .boolean = .{
+                .filter = try b.a.dupe(u32, &.{ma}),
+                .should = term_clauses.items,
+                .minimum_should_match = 0,
+            } });
+        }
         if (m > term_clauses.items.len) return b.emit(.match_none);
-        break :blk_m m;
-    } else null;
-    return b.emit(.{ .boolean = .{ .should = term_clauses.items, .minimum_should_match = msm } });
+    }
+    if (term_clauses.items.len == 1) return term_clauses.items[0];
+    return b.emit(.{ .boolean = .{ .should = term_clauses.items, .minimum_should_match = mm.minimum_should_match } });
 }
 
 fn lowerQueryString(b: *DagBuilder, schema: *const Schema, qs: logical.QueryString) !u32 {
@@ -521,31 +531,132 @@ fn lowerTerms(b: *DagBuilder, schema: *const Schema, tm: logical.Terms) !u32 {
     return b.emit(.{ .constant_score = inner });
 }
 
-fn coerceU64(v: logical.RangeValue) !u64 {
-    return switch (v) {
-        .unsigned => |u| u,
-        .signed => |s| std.math.cast(u64, s) orelse return error.InvalidSearchRequest,
-        .string => |s| std.fmt.parseInt(u64, s, 10) catch return error.InvalidSearchRequest,
+fn lowerU64Bound(v: logical.RangeValue, is_lower: bool, inclusive: bool) !?u64 {
+    switch (v) {
+        .unsigned => |u| {
+            if (is_lower) {
+                if (inclusive) return u;
+                if (u == std.math.maxInt(u64)) return null;
+                return u + 1;
+            } else {
+                if (inclusive) return u;
+                if (u == 0) return null;
+                return u - 1;
+            }
+        },
+        .signed => |s| {
+            if (s < 0) return if (is_lower) 0 else null;
+            const u: u64 = @intCast(s);
+            return lowerU64Bound(.{ .unsigned = u }, is_lower, inclusive);
+        },
+        .float => |f| {
+            if (!std.math.isFinite(f)) return error.InvalidSearchRequest;
+            const max_u64_f: f64 = 18446744073709551616.0; // 2^64 exact in IEEE-754
+            if (is_lower) {
+                if (f < 0.0) return 0;
+                if (f >= max_u64_f) return null;
+                if (inclusive) {
+                    const c = @ceil(f);
+                    if (c >= max_u64_f) return null;
+                    return @intFromFloat(c);
+                } else {
+                    const fl = @floor(f);
+                    if (fl >= 18446744073709551615.0) return null;
+                    const base: u64 = @intFromFloat(fl);
+                    if (base == std.math.maxInt(u64)) return null;
+                    return base + 1;
+                }
+            } else {
+                if (f < 0.0) return null;
+                if (f >= max_u64_f) return std.math.maxInt(u64);
+                if (inclusive) {
+                    const fl = @floor(f);
+                    if (fl >= max_u64_f) return std.math.maxInt(u64);
+                    return @intFromFloat(fl);
+                } else {
+                    const c = @ceil(f);
+                    if (c <= 0.0) return null;
+                    if (c >= max_u64_f) return std.math.maxInt(u64);
+                    return @as(u64, @intFromFloat(c)) - 1;
+                }
+            }
+        },
+        .string => |s| {
+            if (std.fmt.parseInt(u64, s, 10)) |u| {
+                return lowerU64Bound(.{ .unsigned = u }, is_lower, inclusive);
+            } else |_| {}
+            if (std.fmt.parseInt(i64, s, 10)) |si| {
+                return lowerU64Bound(.{ .signed = si }, is_lower, inclusive);
+            } else |_| return error.InvalidSearchRequest;
+        },
         else => return error.FieldTypeMismatch,
-    };
+    }
 }
 
-fn coerceI64(v: logical.RangeValue) !i64 {
-    return switch (v) {
-        .signed => |s| s,
-        .unsigned => |u| std.math.cast(i64, u) orelse return error.InvalidSearchRequest,
-        .string => |s| std.fmt.parseInt(i64, s, 10) catch return error.InvalidSearchRequest,
+fn lowerI64Bound(v: logical.RangeValue, is_lower: bool, inclusive: bool, allow_rfc3339: bool) !?i64 {
+    switch (v) {
+        .signed => |s| {
+            if (is_lower) {
+                if (inclusive) return s;
+                if (s == std.math.maxInt(i64)) return null;
+                return s + 1;
+            } else {
+                if (inclusive) return s;
+                if (s == std.math.minInt(i64)) return null;
+                return s - 1;
+            }
+        },
+        .unsigned => |u| {
+            if (u > @as(u64, std.math.maxInt(i64))) {
+                return if (is_lower) null else std.math.maxInt(i64);
+            }
+            return lowerI64Bound(.{ .signed = @intCast(u) }, is_lower, inclusive, allow_rfc3339);
+        },
+        .float => |f| {
+            if (!std.math.isFinite(f)) return error.InvalidSearchRequest;
+            const min_i64_f: f64 = -9223372036854775808.0; // -2^63 exact
+            const max_i64_plus1_f: f64 = 9223372036854775808.0; // +2^63 exact
+            if (is_lower) {
+                if (f < min_i64_f) return std.math.minInt(i64);
+                if (f >= max_i64_plus1_f) return null;
+                if (inclusive) {
+                    const c = @ceil(f);
+                    if (c >= max_i64_plus1_f) return null;
+                    return @intFromFloat(c);
+                } else {
+                    const fl = @floor(f);
+                    if (fl >= max_i64_plus1_f) return null;
+                    const base: i64 = @intFromFloat(fl);
+                    if (base == std.math.maxInt(i64)) return null;
+                    return base + 1;
+                }
+            } else {
+                if (f < min_i64_f) return null;
+                if (f >= max_i64_plus1_f) return std.math.maxInt(i64);
+                if (inclusive) {
+                    const fl = @floor(f);
+                    if (fl >= max_i64_plus1_f) return std.math.maxInt(i64);
+                    return @intFromFloat(fl);
+                } else {
+                    const c = @ceil(f);
+                    if (c <= min_i64_f) return null;
+                    if (c >= max_i64_plus1_f) return std.math.maxInt(i64);
+                    return @as(i64, @intFromFloat(c)) - 1;
+                }
+            }
+        },
+        .string => |s| {
+            if (std.fmt.parseInt(i64, s, 10)) |si| {
+                return lowerI64Bound(.{ .signed = si }, is_lower, inclusive, allow_rfc3339);
+            } else |_| {}
+            if (allow_rfc3339) {
+                const dt = core_datetime.parse(s) catch return error.InvalidSearchRequest;
+                return lowerI64Bound(.{ .signed = dt }, is_lower, inclusive, false);
+            }
+            return error.InvalidSearchRequest;
+        },
         else => return error.FieldTypeMismatch,
-    };
-}
-
-fn coerceDate(v: logical.RangeValue) !i64 {
-    return switch (v) {
-        .signed => |s| s,
-        .unsigned => |u| std.math.cast(i64, u) orelse return error.InvalidSearchRequest,
-        .string => |s| std.fmt.parseInt(i64, s, 10) catch (core_datetime.parse(s) catch return error.InvalidSearchRequest),
-        else => return error.FieldTypeMismatch,
-    };
+    }
 }
 
 fn coerceF64(v: logical.RangeValue) !f64 {
@@ -728,18 +839,10 @@ fn lowerRange(b: *DagBuilder, schema: *const Schema, rg: logical.Range) !u32 {
             var min_v: u64 = 0;
             var max_v: u64 = std.math.maxInt(u64);
             if (rg.lower) |lb| {
-                const v = try coerceU64(lb.value);
-                if (!lb.inclusive) {
-                    if (v == std.math.maxInt(u64)) return b.emit(.match_none);
-                    min_v = v + 1;
-                } else min_v = v;
+                min_v = (try lowerU64Bound(lb.value, true, lb.inclusive)) orelse return b.emit(.match_none);
             }
             if (rg.upper) |ub| {
-                const v = try coerceU64(ub.value);
-                if (!ub.inclusive) {
-                    if (v == 0) return b.emit(.match_none);
-                    max_v = v - 1;
-                } else max_v = v;
+                max_v = (try lowerU64Bound(ub.value, false, ub.inclusive)) orelse return b.emit(.match_none);
             }
             if (min_v > max_v) return b.emit(.match_none);
             return b.emit(.{ .numeric_range = .{ .field = rg.field, .min = .{ .u64 = min_v }, .max = .{ .u64 = max_v } } });
@@ -748,18 +851,10 @@ fn lowerRange(b: *DagBuilder, schema: *const Schema, rg: logical.Range) !u32 {
             var min_v: i64 = std.math.minInt(i64);
             var max_v: i64 = std.math.maxInt(i64);
             if (rg.lower) |lb| {
-                const v = try coerceI64(lb.value);
-                if (!lb.inclusive) {
-                    if (v == std.math.maxInt(i64)) return b.emit(.match_none);
-                    min_v = v + 1;
-                } else min_v = v;
+                min_v = (try lowerI64Bound(lb.value, true, lb.inclusive, false)) orelse return b.emit(.match_none);
             }
             if (rg.upper) |ub| {
-                const v = try coerceI64(ub.value);
-                if (!ub.inclusive) {
-                    if (v == std.math.minInt(i64)) return b.emit(.match_none);
-                    max_v = v - 1;
-                } else max_v = v;
+                max_v = (try lowerI64Bound(ub.value, false, ub.inclusive, false)) orelse return b.emit(.match_none);
             }
             if (min_v > max_v) return b.emit(.match_none);
             return b.emit(.{ .numeric_range = .{ .field = rg.field, .min = .{ .i64 = min_v }, .max = .{ .i64 = max_v } } });
@@ -768,18 +863,10 @@ fn lowerRange(b: *DagBuilder, schema: *const Schema, rg: logical.Range) !u32 {
             var min_v: i64 = std.math.minInt(i64);
             var max_v: i64 = std.math.maxInt(i64);
             if (rg.lower) |lb| {
-                const v = try coerceDate(lb.value);
-                if (!lb.inclusive) {
-                    if (v == std.math.maxInt(i64)) return b.emit(.match_none);
-                    min_v = v + 1;
-                } else min_v = v;
+                min_v = (try lowerI64Bound(lb.value, true, lb.inclusive, true)) orelse return b.emit(.match_none);
             }
             if (rg.upper) |ub| {
-                const v = try coerceDate(ub.value);
-                if (!ub.inclusive) {
-                    if (v == std.math.minInt(i64)) return b.emit(.match_none);
-                    max_v = v - 1;
-                } else max_v = v;
+                max_v = (try lowerI64Bound(ub.value, false, ub.inclusive, true)) orelse return b.emit(.match_none);
             }
             if (min_v > max_v) return b.emit(.match_none);
             return b.emit(.{ .numeric_range = .{ .field = rg.field, .min = .{ .date = min_v }, .max = .{ .date = max_v } } });

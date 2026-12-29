@@ -151,6 +151,7 @@ pub const State = struct {
             .terms = buckets,
             .cardinality = cardinality,
             .hll_registers = hll_registers,
+            .kind = self.request.kind,
         };
     }
 };

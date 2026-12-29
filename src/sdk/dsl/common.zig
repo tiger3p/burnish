@@ -833,6 +833,11 @@ pub const StageState = struct {
     values: ValueScope,
 };
 
+pub const DeferredValPred = struct {
+    origin: []const u8,
+    val: std.json.Value,
+};
+
 pub const StageAlias = struct {
     stage_idx: u32,
     where_cond: ?u32 = null,
@@ -843,6 +848,7 @@ pub const Compiler = struct {
     sa: A,
     allow_relations: bool = true,
     allow_value_preds: bool = true,
+    current_pred_origin: []const u8 = "filter",
 
     root_values: ValueScope,
     score_expressions: std.ArrayList(search_values.ScoreExpression) = .empty,
@@ -867,7 +873,7 @@ pub const Compiler = struct {
     /// Top-level pure-value predicates deferred until after structural `relation`
     /// stages are registered so `cmp` can reference `{"rel": "alias", ...}` regardless
     /// of JSON clause order.
-    deferred_val_preds: std.ArrayList(std.json.Value) = .empty,
+    deferred_val_preds: std.ArrayList(DeferredValPred) = .empty,
 
     pub fn init(sa: A, opts: struct { allow_relations: bool = true, allow_value_preds: bool = true }) Compiler {
         return .{

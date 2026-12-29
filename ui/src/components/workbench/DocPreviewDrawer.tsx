@@ -71,8 +71,8 @@ export const DocPreviewDrawer: React.FC<DocPreviewDrawerProps> = ({
       .then((rawText) => {
         if (cancelled) return;
         const res = (rawText.trim() ? parseJsonLossless(rawText) : {}) as Record<string, unknown>;
-        const rawSourceJson = extractRawJsonProperty(rawText, '_source') ?? extractRawJsonProperty(rawText, 'document') ?? undefined;
-        const body = (res._source ?? res.document ?? res) as Record<string, unknown>;
+        const rawSourceJson = extractRawJsonProperty(rawText, 'source') ?? extractRawJsonProperty(rawText, 'document') ?? undefined;
+        const body = (res.source ?? res.document ?? res) as Record<string, unknown>;
         const fields = (body.fields && typeof body.fields === 'object' ? body.fields : {}) as Record<string, unknown>;
         const references = (body.references && typeof body.references === 'object'
           ? body.references

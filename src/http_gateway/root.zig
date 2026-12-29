@@ -107,10 +107,10 @@ test "Q-EXT DSL parses math/decay/clamp/conditional scoring, histogram/date_hist
     try std.testing.expectEqualStrings("auto", s.analytics.suggests[0].name);
     try std.testing.expectEqual(search_values.SuggestKind.fuzzy_prefix, s.analytics.suggests[0].kind);
 
-    try std.testing.expectError(error.InvalidValuePlan, dsl.parseSearchRequest(a, "{\"aggs\":{\"h\":{\"histogram\":{\"field\":\"p\",\"interval\":0}}}}"));
-    try std.testing.expectError(error.InvalidValuePlan, dsl.parseSearchRequest(a, "{\"aggs\":{\"h\":{\"histogram\":{\"field\":\"p\",\"interval\":10,\"precision\":10}}}}"));
-    try std.testing.expectError(error.InvalidValuePlan, dsl.parseSearchRequest(a, "{\"aggs\":{\"d\":{\"date_histogram\":{\"field\":\"d\",\"interval\":1.5}}}}"));
-    try std.testing.expectError(error.InvalidValuePlan, dsl.parseSearchRequest(a, "{\"aggs\":{\"c\":{\"cardinality\":{\"field\":\"b\",\"precision\":15}}}}"));
+    try std.testing.expectError(error.InvalidDsl, dsl.parseSearchRequest(a, "{\"aggs\":{\"h\":{\"histogram\":{\"field\":\"p\",\"interval\":0}}}}"));
+    try std.testing.expectError(error.InvalidDsl, dsl.parseSearchRequest(a, "{\"aggs\":{\"h\":{\"histogram\":{\"field\":\"p\",\"interval\":10,\"precision\":10}}}}"));
+    try std.testing.expectError(error.InvalidDsl, dsl.parseSearchRequest(a, "{\"aggs\":{\"d\":{\"date_histogram\":{\"field\":\"d\",\"interval\":1.5}}}}"));
+    try std.testing.expectError(error.InvalidDsl, dsl.parseSearchRequest(a, "{\"aggs\":{\"c\":{\"cardinality\":{\"field\":\"b\",\"precision\":15}}}}"));
     try std.testing.expectError(error.InvalidValuePlan, dsl.parseSearchRequest(a, "{\"collapse\":{\"by\":{\"field\":\"b\"},\"inner_hits\":0}}"));
     try std.testing.expectError(error.DuplicateField, dsl.parseSearchRequest(a, "{\"suggest\":{\"s\":{\"field\":\"t\",\"text\":\"a\"},\"s\":{\"field\":\"t\",\"text\":\"b\"}}}"));
 

@@ -1301,6 +1301,273 @@ fn rescoreSpecForSlot(
     };
 }
 
+const ScoreValueMap = std.HashMapUnmanaged(
+    @import("../source/identity.zig").EntityKey,
+    []const ?search_values.Scalar,
+    @import("../query/frontier.zig").Hash,
+    std.hash_map.default_max_load_percentage,
+);
+
+const DeferredScoreSpec = struct {
+    scoring: search_values.Scoring,
+    feat_start: usize,
+    binding_count: usize,
+    expr_binding_idx: []const usize,
+};
+
+fn buildDeferredScoreSpec(
+    aa: A,
+    scoring: search_values.Scoring,
+    base_features: []const search_model.Feature,
+) !struct { spec: DeferredScoreSpec, features: []const search_model.Feature } {
+    var bindings: std.ArrayList(search_values.Binding) = .empty;
+    const expr_idx = try aa.alloc(usize, scoring.expressions.len);
+    @memset(expr_idx, 0);
+    for (scoring.expressions, 0..) |ex, i| {
+        if (ex == .value) {
+            const b = ex.value;
+            var found: ?usize = null;
+            for (bindings.items, 0..) |prev, bi| {
+                if (std.meta.eql(prev, b)) {
+                    found = bi;
+                    break;
+                }
+            }
+            if (found) |bi| {
+                expr_idx[i] = bi;
+            } else {
+                expr_idx[i] = bindings.items.len;
+                try bindings.append(aa, b);
+            }
+        }
+    }
+    const ext = try aa.alloc(search_model.Feature, base_features.len + bindings.items.len);
+    @memcpy(ext[0..base_features.len], base_features);
+    for (bindings.items, 0..) |b, bi| {
+        ext[base_features.len + bi] = .{ .value = b };
+    }
+    return .{
+        .spec = .{
+            .scoring = scoring,
+            .feat_start = base_features.len,
+            .binding_count = bindings.items.len,
+            .expr_binding_idx = expr_idx,
+        },
+        .features = ext,
+    };
+}
+
+fn collectDeferredScoreValues(
+    arena: A,
+    map: *ScoreValueMap,
+    feature_rows: []const search_model.Row,
+    spec: DeferredScoreSpec,
+) !void {
+    if (spec.binding_count == 0) return;
+    for (feature_rows) |frow| {
+        if (spec.feat_start + spec.binding_count > frow.values.len) return error.InvalidReadResult;
+        const vals = try arena.alloc(?search_values.Scalar, spec.binding_count);
+        for (0..spec.binding_count) |bi| {
+            vals[bi] = switch (frow.values[spec.feat_start + bi]) {
+                .scalar => |sc| if (sc) |s| try s.clone(arena) else null,
+                else => return error.InvalidReadResult,
+            };
+        }
+        const key_owned = @import("../source/identity.zig").EntityKey{
+            .kind = try arena.dupe(u8, frow.kind),
+            .key = try arena.dupe(u8, frow.key),
+        };
+        try map.put(arena, key_owned, vals);
+    }
+}
+
+fn scalarToF128(sc: search_values.Scalar) !f128 {
+    return switch (sc) {
+        .unsigned => |u| @floatFromInt(u),
+        .signed => |s| @floatFromInt(s),
+        .boolean => |b| @floatFromInt(@intFromBool(b)),
+        .real => |r| blk: {
+            if (!std.math.isFinite(r)) return error.ScriptNumericOverflow;
+            break :blk r;
+        },
+        else => error.FieldTypeMismatch,
+    };
+}
+
+fn scalarToIntOpt(sc: search_values.Scalar) ?i128 {
+    return switch (sc) {
+        .unsigned => |u| @intCast(u),
+        .signed => |s| s,
+        .boolean => |b| @intFromBool(b),
+        else => null,
+    };
+}
+
+fn compareScalars(l: search_values.Scalar, r: search_values.Scalar) !std.math.Order {
+    if (std.meta.activeTag(l) == std.meta.activeTag(r)) {
+        return switch (l) {
+            .unsigned => |u| std.math.order(u, r.unsigned),
+            .signed => |s| std.math.order(s, r.signed),
+            .real => |f| std.math.order(f, r.real),
+            .boolean => |b| std.math.order(@intFromBool(b), @intFromBool(r.boolean)),
+            .bytes => |b| std.mem.order(u8, b, r.bytes),
+        };
+    }
+    const lf = try scalarToF128(l);
+    const rf = try scalarToF128(r);
+    return std.math.order(lf, rf);
+}
+
+fn evalDeferredScoreNode(
+    spec: DeferredScoreSpec,
+    idx: usize,
+    base_score: f32,
+    vals: []const ?search_values.Scalar,
+    cache: []?search_values.Scalar,
+    computed: []bool,
+) anyerror!?search_values.Scalar {
+    if (computed[idx]) return cache[idx];
+    try execution.charge(1);
+    const ex = spec.scoring.expressions[idx];
+    const res: ?search_values.Scalar = switch (ex) {
+        .base_score => .{ .real = base_score },
+        .value => vals[spec.expr_binding_idx[idx]],
+        .constant => |c| c.value,
+        .unary => |u| blk: {
+            const v = (try evalDeferredScoreNode(spec, u.input, base_score, vals, cache, computed)) orelse break :blk null;
+            const n = try scalarToF128(v);
+            const nf: f64 = @floatCast(n);
+            const out: f128 = switch (u.op) {
+                .negate => -n,
+                .abs => @abs(n),
+                .ln => blk_ln: {
+                    if (nf <= 0.0 or !std.math.isFinite(nf)) return error.ScriptNumericOverflow;
+                    break :blk_ln @as(f128, @log(nf));
+                },
+                .log10 => blk_l10: {
+                    if (nf <= 0.0 or !std.math.isFinite(nf)) return error.ScriptNumericOverflow;
+                    break :blk_l10 @as(f128, @log10(nf));
+                },
+                .log1p => blk_l1p: {
+                    if (nf <= -1.0 or !std.math.isFinite(nf)) return error.ScriptNumericOverflow;
+                    break :blk_l1p @as(f128, std.math.log1p(nf));
+                },
+                .exp => blk_exp: {
+                    if (!std.math.isFinite(nf)) return error.ScriptNumericOverflow;
+                    const e = @exp(nf);
+                    if (!std.math.isFinite(e)) return error.ScriptNumericOverflow;
+                    break :blk_exp @as(f128, e);
+                },
+                .sqrt => blk_sq: {
+                    if (nf < 0.0 or !std.math.isFinite(nf)) return error.ScriptNumericOverflow;
+                    break :blk_sq @as(f128, @sqrt(nf));
+                },
+            };
+            if (!std.math.isFinite(out)) return error.ScriptNumericOverflow;
+            break :blk .{ .real = if (out == 0) 0 else out };
+        },
+        .arithmetic => |ar| blk: {
+            const lv = try evalDeferredScoreNode(spec, ar.left, base_score, vals, cache, computed);
+            const rv = try evalDeferredScoreNode(spec, ar.right, base_score, vals, cache, computed);
+            if (ar.op == .coalesce) break :blk lv orelse rv;
+            if (lv == null or rv == null) break :blk null;
+            if (ar.op == .div) {
+                if (scalarToIntOpt(lv.?)) |li| {
+                    if (scalarToIntOpt(rv.?)) |ri| {
+                        if (ri == 0) return error.ScriptDivisionByZero;
+                        if (li == std.math.minInt(i128) and ri == -1) return error.NumericOverflow;
+                        break :blk .{ .signed = @divTrunc(li, ri) };
+                    }
+                }
+            }
+            const l = try scalarToF128(lv.?);
+            const r = try scalarToF128(rv.?);
+            const out: f128 = switch (ar.op) {
+                .add => l + r,
+                .sub => l - r,
+                .mul => l * r,
+                .div => if (r == 0) return error.ScriptDivisionByZero else l / r,
+                .min => @min(l, r),
+                .max => @max(l, r),
+                .coalesce => unreachable,
+            };
+            if (!std.math.isFinite(out)) return error.ScriptNumericOverflow;
+            break :blk .{ .real = if (out == 0) 0 else out };
+        },
+        .clamp => |cl| blk: {
+            const v = (try evalDeferredScoreNode(spec, cl.input, base_score, vals, cache, computed)) orelse break :blk null;
+            const n = try scalarToF128(v);
+            const cval = @min(@max(n, @as(f128, cl.min)), @as(f128, cl.max));
+            break :blk .{ .real = if (cval == 0) 0 else cval };
+        },
+        .decay => |dc| blk: {
+            const v = (try evalDeferredScoreNode(spec, dc.input, base_score, vals, cache, computed)) orelse break :blk null;
+            const x128 = try scalarToF128(v);
+            const diff128 = @abs(x128 - @as(f128, dc.origin));
+            const dist128 = @max(@as(f128, 0), diff128 - @as(f128, dc.offset));
+            const out_f64: f64 = if (dist128 == 0) 1.0 else blk_d: {
+                const r128 = dist128 / @as(f128, dc.scale);
+                if (!std.math.isFinite(r128)) break :blk_d 0.0;
+                const r: f64 = @floatCast(r128);
+                if (!std.math.isFinite(r)) break :blk_d 0.0;
+                break :blk_d switch (dc.kind) {
+                    .exp => @exp(@log(dc.decay) * r),
+                    .gauss => blk_g: {
+                        const r2 = r * r;
+                        if (!std.math.isFinite(r2)) break :blk_g 0.0;
+                        break :blk_g @exp(@log(dc.decay) * r2);
+                    },
+                    .linear => @max(@as(f64, 0.0), 1.0 - (1.0 - dc.decay) * r),
+                };
+            };
+            if (!std.math.isFinite(out_f64)) return error.ScriptNumericOverflow;
+            break :blk .{ .real = @as(f128, if (out_f64 == 0) 0.0 else out_f64) };
+        },
+        .conditional => |cond| blk: {
+            const lv = try evalDeferredScoreNode(spec, cond.left, base_score, vals, cache, computed);
+            const rv = try evalDeferredScoreNode(spec, cond.right, base_score, vals, cache, computed);
+            const take_then = if (lv != null and rv != null) blk_c: {
+                const ord = try compareScalars(lv.?, rv.?);
+                break :blk_c switch (cond.op) {
+                    .eq => ord == .eq,
+                    .ne => ord != .eq,
+                    .lt => ord == .lt,
+                    .le => ord != .gt,
+                    .gt => ord == .gt,
+                    .ge => ord != .lt,
+                };
+            } else false;
+            break :blk try evalDeferredScoreNode(spec, if (take_then) cond.then_expr else cond.else_expr, base_score, vals, cache, computed);
+        },
+    };
+    cache[idx] = res;
+    computed[idx] = true;
+    return res;
+}
+
+fn evalDeferredScore(a: A, spec: DeferredScoreSpec, base_score: f32, vals: []const ?search_values.Scalar) !f32 {
+    const n = spec.scoring.expressions.len;
+    var stack_cache: [64]?search_values.Scalar = undefined;
+    var stack_comp: [64]bool = undefined;
+    var heap_cache: ?[]?search_values.Scalar = null;
+    var heap_comp: ?[]bool = null;
+    defer if (heap_cache) |hc| a.free(hc);
+    defer if (heap_comp) |hc| a.free(hc);
+    const cache = if (n <= 64) stack_cache[0..n] else blk: {
+        heap_cache = try a.alloc(?search_values.Scalar, n);
+        break :blk heap_cache.?;
+    };
+    const comp = if (n <= 64) stack_comp[0..n] else blk: {
+        heap_comp = try a.alloc(bool, n);
+        break :blk heap_comp.?;
+    };
+    @memset(comp, false);
+    const out = (try evalDeferredScoreNode(spec, spec.scoring.result, base_score, vals, cache, comp)) orelse return error.MissingScore;
+    const f: f32 = @floatCast(try scalarToF128(out));
+    if (!std.math.isFinite(f)) return error.InvalidScore;
+    return if (f == 0) 0 else f;
+}
+
 fn collectMmrVectorsFromRows(
     mmr_arena: A,
     vectors: *mmr_mod.VectorMap,
@@ -1677,7 +1944,7 @@ pub fn executeWindowSearchAt(
 
     const model_features_slice: []const search_model.Feature = if (model_state) |*ms| ms.features else &.{};
     var mmr_feat_idx: ?usize = null;
-    const eff_features: []const search_model.Feature = if (req.retrieve_ext.mmr) |mmr_spec| blk_mf: {
+    var eff_features: []const search_model.Feature = if (req.retrieve_ext.mmr) |mmr_spec| blk_mf: {
         for (model_features_slice, 0..) |f, fi| {
             if (f == .vector and std.mem.eql(u8, f.vector, mmr_spec.field)) {
                 mmr_feat_idx = fi;
@@ -1690,6 +1957,18 @@ pub fn executeWindowSearchAt(
         mmr_feat_idx = model_features_slice.len;
         break :blk_mf ext;
     } else model_features_slice;
+
+    // When both `rerank` and `score` are present, defer `score` evaluation to the coordinator
+    // AFTER `rerank` finishes so `{"var": "score"}` observes the post-rerank score instead of
+    // being overwritten by `ms.apply` (`ZS-487`).
+    var deferred_score_spec: ?DeferredScoreSpec = null;
+    if (win.rerank.len != 0) {
+        if (req.analytics.scoring) |sc_plan| {
+            const built = try buildDeferredScoreSpec(kla, sc_plan, eff_features);
+            deferred_score_spec = built.spec;
+            eff_features = built.features;
+        }
+    }
 
     // Validate `eff_features` (model rerank + MMR vector field) and `rescore_stages`
     // against participating schemas upfront so invalid field types/dims fail fast even on 0 hits.
@@ -2255,17 +2534,18 @@ pub fn executeWindowSearchAt(
     var mmr_arena = std.heap.ArenaAllocator.init(a);
     defer mmr_arena.deinit();
     var mmr_vectors: mmr_mod.VectorMap = .empty;
+    var score_values: ScoreValueMap = .empty;
 
     try materializeWindowCandidates(
         a, env, req, win, read_ts, shard_slots.items, kind_evidences, kind_resolved_slots,
         current_cands, rescore_stages, pre_stage_count, terminal_rescore_stage,
         terminal_rescore_stats_idx, eff_features, model_features_slice, mmr_feat_idx,
-        mmr_cap, fetch_limit, &mmr_arena, &mmr_vectors, &model_state, &final_hits, &work_used,
+        deferred_score_spec, mmr_cap, fetch_limit, &mmr_arena, &mmr_vectors, &score_values, &model_state, &final_hits, &work_used,
     );
 
     try applyWindowModelRerankAndMmr(
-        a, env, req, terminal_rescore_stage, fetch_limit, total_count,
-        &mmr_vectors, &model_state, &final_hits, &work_used,
+        a, env, req, terminal_rescore_stage, deferred_score_spec, fetch_limit, total_count,
+        &mmr_vectors, &score_values, &model_state, &final_hits, &work_used,
     );
 
     const sliced = try sliceFinalWindowHits(
@@ -2630,10 +2910,12 @@ fn materializeWindowCandidates(
     eff_features: []const search_model.Feature,
     model_features_slice: []const search_model.Feature,
     mmr_feat_idx: ?usize,
+    deferred_score_spec: ?DeferredScoreSpec,
     mmr_cap: ?usize,
     fetch_limit: usize,
     mmr_arena: *std.heap.ArenaAllocator,
     mmr_vectors: *mmr_mod.VectorMap,
+    score_values: *ScoreValueMap,
     model_state: *?model_window.State,
     final_hits: *std.ArrayList(SearchHit),
     work_used: *usize,
@@ -2660,12 +2942,15 @@ fn materializeWindowCandidates(
     defer post_slot_arena.deinit();
     const psta = post_slot_arena.allocator();
 
+    var mat_analytics = req.analytics;
+    if (deferred_score_spec != null) mat_analytics.scoring = null;
+
     const mat_min_score: ?f32 = if (win.rerank.len == 0) env.min_score else null;
     const max_post_size: usize = if (terminal_rescore_stage) |ts|
         @min(current_cands.len, @as(usize, @intCast(ts.size)))
     else
         current_cands.len;
-    const shard_mat_limit: usize = if (win.rerank.len != 0 or env.freeze_window or req.analytics.collapse != null)
+    const shard_mat_limit: usize = if (win.rerank.len != 0 or env.freeze_window or req.analytics.collapse != null or (mmr_cap != null and req.analytics.order.len != 0))
         max_post_size
     else if (mmr_cap) |mc|
         @min(max_post_size, mc)
@@ -2791,7 +3076,7 @@ fn materializeWindowCandidates(
             tk.* = .{
                 .a = a,
                 .gen = lm.gen,
-                .analytics = req.analytics,
+                .analytics = mat_analytics,
                 .slot_table = lm.slot_table,
                 .features = eff_features,
                 .rescore = lm.rescore,
@@ -2831,7 +3116,7 @@ fn materializeWindowCandidates(
                 a,
                 lm.gen,
                 if (has_stored_feature) lm.sh.bodyReader() else null,
-                req.analytics,
+                mat_analytics,
                 lm.slot_table,
                 eff_features,
                 lm.rescore,
@@ -2855,6 +3140,9 @@ fn materializeWindowCandidates(
             }
             if (mmr_feat_idx) |mfi| {
                 try collectMmrVectorsFromRows(mmr_arena.allocator(), mmr_vectors, mres.feature_rows, mfi);
+            }
+            if (deferred_score_spec) |dss| {
+                try collectDeferredScoreValues(mmr_arena.allocator(), score_values, mres.feature_rows, dss);
             }
             if (model_state.*) |*ms| {
                 const rem_add = env.work_units -| work_used.*;
@@ -2887,7 +3175,7 @@ fn materializeWindowCandidates(
         for (remote_mat.items, sids, mreqs) |rm, *sid_dst, *req_dst| {
             sid_dst.* = rm.shard_id;
             req_dst.* = .{
-                .analytics = req.analytics,
+                .analytics = mat_analytics,
                 .candidates = rm.cands,
                 .slot_table = rm.slot_table,
                 .features = eff_features,
@@ -2907,6 +3195,9 @@ fn materializeWindowCandidates(
         for (mreps, remote_mat.items) |mr, rm| {
             if (mmr_feat_idx) |mfi| {
                 try collectMmrVectorsFromRows(mmr_arena.allocator(), mmr_vectors, mr.feature_rows, mfi);
+            }
+            if (deferred_score_spec) |dss| {
+                try collectDeferredScoreValues(mmr_arena.allocator(), score_values, mr.feature_rows, dss);
             }
             if (model_state.*) |*ms| {
                 const rem_add = env.work_units -| work_used.*;
@@ -2942,6 +3233,9 @@ fn materializeWindowCandidates(
             if (mmr_feat_idx) |mfi| {
                 try collectMmrVectorsFromRows(mmr_arena.allocator(), mmr_vectors, mres.feature_rows, mfi);
             }
+            if (deferred_score_spec) |dss| {
+                try collectDeferredScoreValues(mmr_arena.allocator(), score_values, mres.feature_rows, dss);
+            }
             if (model_state.*) |*ms| {
                 const rem_add = env.work_units -| work_used.*;
                 if (rem_add == 0) return error.QueryTooComplex;
@@ -2974,9 +3268,11 @@ fn applyWindowModelRerankAndMmr(
     env: ExecutionEnv,
     req: client_types.Search,
     terminal_rescore_stage: ?search_retrieve_ext.RescoreStage,
+    deferred_score_spec: ?DeferredScoreSpec,
     fetch_limit: usize,
     total_count: u64,
     mmr_vectors: *mmr_mod.VectorMap,
+    score_values: *ScoreValueMap,
     model_state: *?model_window.State,
     final_hits: *std.ArrayList(SearchHit),
     work_used: *usize,
@@ -3026,8 +3322,9 @@ fn applyWindowModelRerankAndMmr(
             th.* = .{ .kind = fh.kind, .key = fh.key, .score = fh.score, .sort = fh.sort, .values = fh.values, .collapse_key = fh.collapse_key };
         }
 
-        try ms.apply(a, &tmp_res, req.analytics.order);
-        work_used.* += mscope.work.load(.monotonic);
+        // Run rerank stages keeping hits in score-desc order; deferred `score`, `min_score`,
+        // `mmr`, and explicit `sort`/`collapse` run cleanly downstream in pipeline order.
+        try ms.apply(a, &tmp_res, &.{});
 
         var reranked_hits: std.ArrayList(SearchHit) = .empty;
         errdefer {
@@ -3044,6 +3341,14 @@ fn applyWindowModelRerankAndMmr(
                 .values = @constCast(th.values),
                 .collapse_key = th.collapse_key,
             });
+            errdefer qt.freeSearchHit(a, cloned);
+            if (deferred_score_spec) |dss| {
+                const vals: []const ?search_values.Scalar = if (dss.binding_count == 0)
+                    &.{}
+                else
+                    score_values.get(.{ .kind = cloned.kind, .key = cloned.key }) orelse return error.IncompleteLookup;
+                cloned.score = try evalDeferredScore(a, dss, cloned.score, vals);
+            }
             for (req.analytics.order, 0..) |term, oi| {
                 if (term.key == .score and oi < cloned.sort.len) {
                     if (cloned.sort[oi]) |old_s| old_s.deinit(a);
@@ -3052,40 +3357,45 @@ fn applyWindowModelRerankAndMmr(
             }
             reranked_hits.appendAssumeCapacity(cloned);
         }
+        work_used.* += mscope.work.load(.monotonic);
         for (final_hits.items) |fh| qt.freeSearchHit(a, fh);
         final_hits.deinit(a);
         final_hits.* = reranked_hits;
         reranked_hits = .empty;
-        if (env.min_score) |min_sc| qt.filterHitsByMinScore(a, final_hits, min_sc);
-        if (req.analytics.collapse != null) {
-            try hlc_query.sortAndCollapseOrTruncateHits(
-                a,
-                final_hits,
-                req.analytics,
-                post_sort_limit,
-            );
-        }
-    } else {
-        if (env.min_score) |ms| qt.filterHitsByMinScore(a, final_hits, ms);
-        try hlc_query.sortAndCollapseOrTruncateHits(
-            a,
-            final_hits,
-            req.analytics,
-            post_sort_limit,
-        );
     }
 
+    if (env.min_score) |min_sc| qt.filterHitsByMinScore(a, final_hits, min_sc);
+
     if (req.retrieve_ext.mmr) |mmr_spec| {
-        if (final_hits.items.len > 1 and req.analytics.collapse == null) {
-            const rem_mmr = env.work_units -| work_used.*;
-            if (rem_mmr == 0) return error.QueryTooComplex;
-            var mmr_scope = execution.Scope{ .cancelled = env.cancelled, .max_work = rem_mmr, .local_only = true };
-            mmr_scope.enterWithParent(null);
-            defer mmr_scope.leave();
-            try mmr_mod.applyInPlace(SearchHit, a, final_hits.items, mmr_spec, mmr_vectors);
-            work_used.* += mmr_scope.work.load(.monotonic);
+        if (req.analytics.collapse == null) {
+            // MMR always operates on score-desc relevance candidates before optional explicit `sort`.
+            hlc_query.sortAndTruncateHits(a, final_hits, &.{}, post_sort_limit);
+            if (final_hits.items.len > 1) {
+                const rem_mmr = env.work_units -| work_used.*;
+                if (rem_mmr == 0) return error.QueryTooComplex;
+                var mmr_scope = execution.Scope{ .cancelled = env.cancelled, .max_work = rem_mmr, .local_only = true };
+                mmr_scope.enterWithParent(null);
+                defer mmr_scope.leave();
+                try mmr_mod.applyInPlace(SearchHit, a, final_hits.items, mmr_spec, mmr_vectors);
+                work_used.* += mmr_scope.work.load(.monotonic);
+            }
+            if (req.analytics.order.len != 0) {
+                if (!env.freeze_window and final_hits.items.len > fetch_limit) {
+                    for (final_hits.items[fetch_limit..]) |h| qt.freeSearchHit(a, h);
+                    final_hits.items.len = fetch_limit;
+                }
+                hlc_query.sortAndTruncateHits(a, final_hits, req.analytics.order, if (env.freeze_window) std.math.maxInt(usize) else fetch_limit);
+            }
+            return;
         }
     }
+
+    try hlc_query.sortAndCollapseOrTruncateHits(
+        a,
+        final_hits,
+        req.analytics,
+        post_sort_limit,
+    );
 }
 
 const SlicedWindowHits = struct {
@@ -3786,4 +4096,52 @@ test "ZS-388 mergeExplanationsAcrossGroups unwinds without double-free on every 
         }
     }
     try std.testing.expect(fail_at >= 8);
+}
+
+test "ZS-487 evalDeferredScore evaluates post-rerank base_score, bindings, decay, clamp, and short-circuit conditional" {
+    const a = std.testing.allocator;
+    var scope = execution.Scope{ .cancelled = null, .max_work = 10_000, .local_only = true };
+    scope.enterWithParent(null);
+    defer scope.leave();
+
+    // Formula: if (views > 0) then (base_score + clamp(ln(views), 0, 5)) else (base_score * 0.5)
+    // Tests both short-circuit safety (views == 0 MUST NOT evaluate ln(0)) and post-rerank base_score usage.
+    const exprs = [_]search_values.ScoreExpression{
+        .base_score, // 0
+        .{ .value = .{ .field = 0 } }, // 1: views
+        .{ .constant = .{ .kind = .u64, .value = .{ .unsigned = 0 } } }, // 2: 0
+        .{ .unary = .{ .op = .ln, .input = 1 } }, // 3: ln(views)
+        .{ .clamp = .{ .input = 3, .min = 0.0, .max = 5.0 } }, // 4: clamp
+        .{ .arithmetic = .{ .op = .add, .left = 0, .right = 4 } }, // 5: base + clamp
+        .{ .constant = .{ .kind = .f64, .value = .{ .real = 0.5 } } }, // 6: 0.5
+        .{ .arithmetic = .{ .op = .mul, .left = 0, .right = 6 } }, // 7: base * 0.5
+        .{ .conditional = .{ .left = 1, .op = .gt, .right = 2, .then_expr = 5, .else_expr = 7 } }, // 8
+    };
+    const scoring = search_values.Scoring{ .expressions = &exprs, .result = 8 };
+    var arena = std.heap.ArenaAllocator.init(a);
+    defer arena.deinit();
+    const built = try buildDeferredScoreSpec(arena.allocator(), scoring, &.{});
+    try std.testing.expectEqual(@as(usize, 1), built.spec.binding_count);
+
+    // Case 1: views == 0 -> short-circuits `else` (no ln(0) error!), returns 10.0 * 0.5 = 5.0
+    const s0 = try evalDeferredScore(a, built.spec, 10.0, &.{.{ .unsigned = 0 }});
+    try std.testing.expectApproxEqAbs(@as(f32, 5.0), s0, 1e-5);
+
+    // Case 2: views == 1000 (ln(1000) ~ 6.907 -> clamped to 5.0), returns 10.0 + 5.0 = 15.0
+    const s1 = try evalDeferredScore(a, built.spec, 10.0, &.{.{ .unsigned = 1000 }});
+    try std.testing.expectApproxEqAbs(@as(f32, 15.0), s1, 1e-5);
+
+    // Case 3: boolean field (`true` -> 1.0) + integer division (`7 / 2` -> trunc 3) match Wimble Core.
+    const bool_exprs = [_]search_values.ScoreExpression{
+        .base_score, // 0
+        .{ .value = .{ .field = 0 } }, // 1: featured (bool)
+        .{ .constant = .{ .kind = .i64, .value = .{ .signed = 7 } } }, // 2: 7
+        .{ .constant = .{ .kind = .i64, .value = .{ .signed = 2 } } }, // 3: 2
+        .{ .arithmetic = .{ .op = .div, .left = 2, .right = 3 } }, // 4: 7 / 2 = 3
+        .{ .arithmetic = .{ .op = .add, .left = 0, .right = 1 } }, // 5: base + bool
+        .{ .arithmetic = .{ .op = .add, .left = 5, .right = 4 } }, // 6: base + bool + 3
+    };
+    const bool_built = try buildDeferredScoreSpec(arena.allocator(), .{ .expressions = &bool_exprs, .result = 6 }, &.{});
+    const s2 = try evalDeferredScore(a, bool_built.spec, 2.5, &.{.{ .boolean = true }});
+    try std.testing.expectApproxEqAbs(@as(f32, 6.5), s2, 1e-5);
 }

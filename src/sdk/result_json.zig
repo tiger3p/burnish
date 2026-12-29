@@ -159,7 +159,7 @@ pub fn writeGetEntityResult(w: *std.Io.Writer, res: wire.types.GetEntityResult, 
     try writeHexString(w, &res.entity.revision);
     try w.writeByte('}');
     if (res.source_json) |src| {
-        try w.writeAll(",\"_source\":");
+        try w.writeAll(",\"source\":");
         try w.writeAll(src);
     }
     try w.writeAll("}\n");
@@ -275,7 +275,7 @@ fn writeSearchResultImpl(w: *std.Io.Writer, sr: wire.types.SearchResult, comptim
         }
         if (hit.source_json) |src| {
             if (comptime validate_source) try wire.types.search_inspect.validateSourceJson(src);
-            try w.writeAll(",\"_source\":");
+            try w.writeAll(",\"source\":");
             try w.writeAll(src);
         }
         if (hit.highlights.len != 0) {
@@ -330,7 +330,7 @@ fn writeSearchResultImpl(w: *std.Io.Writer, sr: wire.types.SearchResult, comptim
                     }
                     if (ih.source_json) |src| {
                         try wire.types.search_inspect.validateSourceJson(src);
-                        try w.writeAll(",\"_source\":");
+                        try w.writeAll(",\"source\":");
                         try w.writeAll(src);
                     }
                     try w.writeByte('}');
@@ -361,32 +361,67 @@ fn writeSearchResultImpl(w: *std.Io.Writer, sr: wire.types.SearchResult, comptim
                     try w.print("\"_agg_{d}\"", .{i});
                 }
                 try w.writeByte(':');
-            }
-            try w.print("{{\"documents\":{d},\"missing\":{d},\"count\":{d},\"min\":", .{ ag.documents, ag.missing, ag.count });
-            try writeOptScalar(w, ag.min);
-            try w.writeAll(",\"max\":");
-            try writeOptScalar(w, ag.max);
-            try w.writeAll(",\"sum\":");
-            if (ag.sum) |s| try writeSum(w, s) else try w.writeAll("null");
-            try w.writeAll(",\"average\":");
-            if (ag.average) |avg| {
-                const af: f64 = @floatCast(avg);
-                if (std.math.isFinite(af)) try w.print("{d}", .{af}) else try w.writeAll("null");
+                // Emit unified agg_tree-compatible JSON keys for all named DSL `aggs` entries.
+                try w.print("{{\"matched_docs\":{d},\"missing_docs\":{d}", .{ ag.documents, ag.missing });
+                const is_card = if (ag.kind) |k| k == .cardinality else ag.cardinality != null;
+                const is_bucketed = if (ag.kind) |k|
+                    (k == .terms or k == .histogram or k == .date_histogram)
+                else
+                    ag.terms.len != 0;
+                if (is_card) {
+                    try w.print(",\"value\":{d},\"approximate\":true", .{ag.cardinality orelse 0});
+                } else if (is_bucketed) {
+                    try w.writeAll(",\"buckets\":[");
+                    for (ag.terms, 0..) |tb, ti| {
+                        if (ti != 0) try w.writeByte(',');
+                        try w.writeAll("{\"key\":");
+                        try writeScalar(w, tb.value);
+                        try w.print(",\"doc_count\":{d}}}", .{tb.documents});
+                    }
+                    try w.writeByte(']');
+                } else {
+                    try w.print(",\"count\":{d},\"min\":", .{ag.count});
+                    try writeOptScalar(w, ag.min);
+                    try w.writeAll(",\"max\":");
+                    try writeOptScalar(w, ag.max);
+                    try w.writeAll(",\"sum\":");
+                    if (ag.sum) |s| try writeSum(w, s) else try w.writeAll("null");
+                    try w.writeAll(",\"avg\":");
+                    if (ag.average) |avg| {
+                        const af: f64 = @floatCast(avg);
+                        if (std.math.isFinite(af)) try w.print("{d}", .{af}) else try w.writeAll("null");
+                    } else {
+                        try w.writeAll("null");
+                    }
+                }
+                try w.writeByte('}');
             } else {
-                try w.writeAll("null");
+                try w.print("{{\"documents\":{d},\"missing\":{d},\"count\":{d},\"min\":", .{ ag.documents, ag.missing, ag.count });
+                try writeOptScalar(w, ag.min);
+                try w.writeAll(",\"max\":");
+                try writeOptScalar(w, ag.max);
+                try w.writeAll(",\"sum\":");
+                if (ag.sum) |s| try writeSum(w, s) else try w.writeAll("null");
+                try w.writeAll(",\"average\":");
+                if (ag.average) |avg| {
+                    const af: f64 = @floatCast(avg);
+                    if (std.math.isFinite(af)) try w.print("{d}", .{af}) else try w.writeAll("null");
+                } else {
+                    try w.writeAll("null");
+                }
+                try w.writeAll(",\"terms\":[");
+                for (ag.terms, 0..) |tb, ti| {
+                    if (ti != 0) try w.writeByte(',');
+                    try w.writeAll("{\"value\":");
+                    try writeScalar(w, tb.value);
+                    try w.print(",\"documents\":{d}}}", .{tb.documents});
+                }
+                try w.writeByte(']');
+                if (ag.cardinality) |card| {
+                    try w.print(",\"cardinality\":{d}", .{card});
+                }
+                try w.writeByte('}');
             }
-            try w.writeAll(",\"terms\":[");
-            for (ag.terms, 0..) |tb, ti| {
-                if (ti != 0) try w.writeByte(',');
-                try w.writeAll("{\"value\":");
-                try writeScalar(w, tb.value);
-                try w.print(",\"documents\":{d}}}", .{tb.documents});
-            }
-            try w.writeByte(']');
-            if (ag.cardinality) |card| {
-                try w.print(",\"cardinality\":{d}", .{card});
-            }
-            try w.writeByte('}');
         }
         for (sr.agg_tree) |node| {
             if (wrote_any) try w.writeByte(',');
@@ -607,7 +642,7 @@ fn writeAggTreeNode(w: *std.Io.Writer, node: wire.types.search_agg_tree.ResultNo
                 }
                 if (h.source_json) |src| {
                     try wire.types.search_inspect.validateSourceJson(src);
-                    try w.writeAll(",\"_source\":");
+                    try w.writeAll(",\"source\":");
                     try w.writeAll(src);
                 }
                 try w.writeByte('}');
@@ -1404,7 +1439,7 @@ test "sdk.result_json search/entity/inspect serialization and adversarial guards
     var parsed_sr = try std.json.parseFromSlice(std.json.Value, a, inspect_out.written(), .{});
     defer parsed_sr.deinit();
     const h0 = parsed_sr.value.object.get("hits").?.array.items[0].object;
-    try std.testing.expectEqualStrings("Hello", h0.get("_source").?.object.get("fields").?.object.get("title").?.string);
+    try std.testing.expectEqualStrings("Hello", h0.get("source").?.object.get("fields").?.object.get("title").?.string);
     try std.testing.expectEqualStrings("<mark>zig</mark> search", h0.get("highlight").?.object.get("body").?.array.items[0].object.get("html").?.string);
     const exp_obj = h0.get("explanation").?.object;
     try std.testing.expectEqualStrings("bm25", exp_obj.get("description").?.string);
@@ -1422,7 +1457,7 @@ test "sdk.result_json search/entity/inspect serialization and adversarial guards
     var parsed_ge = try std.json.parseFromSlice(std.json.Value, a, ge_out.written(), .{});
     defer parsed_ge.deinit();
     try std.testing.expectEqual(true, parsed_ge.value.object.get("found").?.bool);
-    try std.testing.expectEqualStrings("Point", parsed_ge.value.object.get("_source").?.object.get("fields").?.object.get("title").?.string);
+    try std.testing.expectEqualStrings("Point", parsed_ge.value.object.get("source").?.object.get("fields").?.object.get("title").?.string);
 
     // Adversarial guards: reject injected `source_json` and cyclic `ExplainTree`.
     var bad_out: std.Io.Writer.Allocating = .init(a);
@@ -1468,4 +1503,29 @@ test "sdk.result_json search/entity/inspect serialization and adversarial guards
     const th0 = b0.get("aggs").?.object.get("top").?.object.get("hits").?.array.items[0].object;
     try std.testing.expect(th0.get("key").? == .null);
     try std.testing.expectEqualStrings("fffe0001", th0.get("key_hex").?.string);
+
+    // ZS-486: Empty named flat bucketed/cardinality aggs preserve unified schema (`buckets: []`, `value: 0`).
+    var empty_agg_out: std.Io.Writer.Allocating = .init(a);
+    defer empty_agg_out.deinit();
+    const empty_aggs = [_]wire.types.search_values.AggregateResult{
+        .{ .documents = 0, .missing = 0, .count = 0, .min = null, .max = null, .sum = null, .average = null, .terms = &.{}, .kind = .terms },
+        .{ .documents = 0, .missing = 0, .count = 0, .min = null, .max = null, .sum = null, .average = null, .terms = &.{}, .cardinality = 0, .kind = .cardinality },
+    };
+    try writeSearchResult(&empty_agg_out.writer, .{
+        .view = 1,
+        .cut = 1,
+        .count = 0,
+        .hits = &.{},
+        .aggregates = &empty_aggs,
+        .agg_names = &.{ "by_year", "uniq_brand" },
+    });
+    var parsed_ea = try std.json.parseFromSlice(std.json.Value, a, empty_agg_out.written(), .{});
+    defer parsed_ea.deinit();
+    const ea_obj = parsed_ea.value.object.get("aggs").?.object;
+    const by_yr = ea_obj.get("by_year").?.object;
+    try std.testing.expectEqual(@as(usize, 0), by_yr.get("buckets").?.array.items.len);
+    try std.testing.expect(by_yr.get("avg") == null);
+    const uniq_b = ea_obj.get("uniq_brand").?.object;
+    try std.testing.expectEqual(@as(i64, 0), uniq_b.get("value").?.integer);
+    try std.testing.expectEqual(true, uniq_b.get("approximate").?.bool);
 }

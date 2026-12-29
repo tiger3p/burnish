@@ -27,11 +27,20 @@ fn canUseFlatRoute(kind_s: []const u8, spec_v: std.json.Value, has_children: boo
     if (spec_v != .object) return false;
     const spec = spec_v.object;
     if (spec.get("json") != null or spec.get("spatial") != null) return false;
+    // Standard numeric/date/cardinality aggregations (`sum`, `avg`, `histogram`, `date_histogram`,
+    // `cardinality`) route through `agg_tree` when no flat-only keys (`population`/`of`) are set.
+    // `terms`, `count`, `min`, and `max` without `agg_tree`-only options retain the flat
+    // `values.Aggregate` route so numeric/boolean/date `terms` and string `count`/`min`/`max`
+    // continue to work across all field types (while serializing to the identical unified JSON
+    // schema via `AggregateResult.kind`).
+    const is_polymorphic_type_flat = std.mem.eql(u8, kind_s, "terms") or
+        std.mem.eql(u8, kind_s, "count") or
+        std.mem.eql(u8, kind_s, "min") or
+        std.mem.eql(u8, kind_s, "max");
+    if (!is_polymorphic_type_flat and spec.get("population") == null and spec.get("of") == null) return false;
     if (std.mem.eql(u8, kind_s, "terms")) {
         if (spec.get("size") != null or spec.get("shard_size") != null or spec.get("order") != null or spec.get("metric_order") != null) return false;
-        return true;
-    }
-    if (std.mem.eql(u8, kind_s, "histogram") or std.mem.eql(u8, kind_s, "date_histogram")) {
+    } else if (std.mem.eql(u8, kind_s, "histogram") or std.mem.eql(u8, kind_s, "date_histogram")) {
         if (spec.get("calendar_interval") != null or spec.get("fixed_interval") != null or
             spec.get("time_zone") != null or spec.get("hard_bounds") != null or
             spec.get("extended_bounds") != null or spec.get("min_doc_count") != null or
@@ -39,11 +48,8 @@ fn canUseFlatRoute(kind_s: []const u8, spec_v: std.json.Value, has_children: boo
         if (spec.get("interval")) |iv| {
             if (iv == .string) return false;
         }
-        return true;
-    }
-    if (std.mem.eql(u8, kind_s, "cardinality")) {
+    } else if (std.mem.eql(u8, kind_s, "cardinality")) {
         if (spec.get("mode") != null or spec.get("missing_bucket") != null or spec.get("max_values") != null) return false;
-        return true;
     }
     return true;
 }
@@ -406,6 +412,8 @@ const ScriptEmit = struct {
     vars: []const ScriptVarBinding = &.{},
     let_defs: ?*const std.StringHashMapUnmanaged(std.json.Value) = null,
     nested_ctx: ?NestedContext = null,
+    active_lets: [common.max_dsl_depth + 1][]const u8 = undefined,
+    active_let_len: usize = 0,
 
     fn lookupVar(self: *const ScriptEmit, name: []const u8) ?u8 {
         for (self.vars) |v| if (std.mem.eql(u8, v.name, name)) return v.index;
@@ -476,6 +484,12 @@ const ScriptEmit = struct {
                 }
                 if (std.mem.eql(u8, op, "let")) {
                     const lname = try common.expectString(body);
+                    for (self.active_lets[0..self.active_let_len]) |prev| {
+                        if (std.mem.eql(u8, prev, lname)) {
+                            common.recordDiag("cyclic let reference '{s}'", .{lname});
+                            return error.InvalidDsl;
+                        }
+                    }
                     const defs = self.let_defs orelse {
                         common.recordDiag("unknown let binding '{s}'", .{lname});
                         return error.InvalidDsl;
@@ -484,10 +498,14 @@ const ScriptEmit = struct {
                         common.recordDiag("unknown let binding '{s}'", .{lname});
                         return error.InvalidDsl;
                     };
+                    if (self.active_let_len >= self.active_lets.len) return error.DslTooDeep;
+                    self.active_lets[self.active_let_len] = lname;
+                    self.active_let_len += 1;
+                    defer self.active_let_len -= 1;
                     return self.emitExpr(def, depth + 1);
                 }
                 // Unary ops
-                const unary_op: ?search_agg_tree.ScriptInstruction = if (std.mem.eql(u8, op, "neg") or std.mem.eql(u8, op, "negate"))
+                const unary_op: ?search_agg_tree.ScriptInstruction = if (std.mem.eql(u8, op, "neg"))
                     .negate
                 else if (std.mem.eql(u8, op, "abs"))
                     .abs
@@ -897,6 +915,12 @@ fn compileTopHitsSpec(c: *Compiler, val: std.json.Value, nested_ctx: ?NestedCont
             if (is_score) {
                 dst.* = .{ .kind = .score, .source = null, .desc = desc, .missing_first = missing_first };
             } else {
+                const bps = PathScope.push("by");
+                defer bps.pop();
+                if (by_v != .object) {
+                    common.recordDiag("top_hits sort.by requires a field object such as {{\"field\": \"price\"}} or {{\"var\": \"score\"}}", .{});
+                    return error.InvalidDsl;
+                }
                 const sf = try parseScriptFieldValue(c.sa, by_v, nested_ctx);
                 dst.* = .{ .kind = .auto, .source = sf.source, .desc = desc, .missing_first = missing_first, .selector = sf.selector };
             }
@@ -953,6 +977,10 @@ fn compileMetricOrder(a: A, val: std.json.Value) !search_agg_tree.MetricOrder {
             return error.InvalidDsl;
         };
     const percent: ?f64 = if (mo.get("percent")) |pv| (if (pv == .null) null else try common.expectF64(pv)) else null;
+    if (mo.get("direction") != null and mo.get("order") != null) {
+        common.recordDiag("specify only one of 'direction' or 'order' on metric_order", .{});
+        return error.InvalidDsl;
+    }
     const dir_val = mo.get("direction") orelse mo.get("order");
     const desc: bool = if (dir_val) |dv| blk: {
         const ds = try common.expectString(dv);
@@ -1175,11 +1203,7 @@ fn compileRangesSpec(c: *Compiler, val: std.json.Value, nested_ctx: ?NestedConte
 }
 
 fn compileFiltersSpec(c: *Compiler, val: std.json.Value) ![]const search_agg_tree.FilterSpec {
-    const obj = try common.expectObject(val);
-    const map_o = if (obj.get("filters")) |fv| blk: {
-        try common.checkKeys(obj, &.{"filters"});
-        break :blk try common.expectObject(fv);
-    } else obj;
+    const map_o = try common.expectObject(val);
     if (map_o.count() == 0 or map_o.count() > search_agg_tree.max_filters) {
         common.recordDiag("filters requires 1..1024 named predicates", .{});
         return error.InvalidDsl;
@@ -1252,6 +1276,99 @@ fn parseFixedDurationUs(s: []const u8) !u64 {
     return std.math.mul(u64, n, mult) catch error.InvalidDsl;
 }
 
+fn parseSignedDurationUs(s: []const u8) !i64 {
+    if (s.len < 2) {
+        common.recordDiag("invalid duration offset '{s}'", .{s});
+        return error.InvalidDsl;
+    }
+    var neg = false;
+    var rest = s;
+    if (rest[0] == '+' or rest[0] == '-') {
+        neg = rest[0] == '-';
+        rest = rest[1..];
+    }
+    var split: usize = 0;
+    while (split < rest.len and std.ascii.isDigit(rest[split])) : (split += 1) {}
+    if (split == 0 or split == rest.len) {
+        common.recordDiag("invalid duration offset '{s}'; expected e.g. +30m, -1h, 0s", .{s});
+        return error.InvalidDsl;
+    }
+    const n = std.fmt.parseInt(u64, rest[0..split], 10) catch return error.InvalidDsl;
+    const unit = rest[split..];
+    const mult: u64 = if (std.mem.eql(u8, unit, "us"))
+        1
+    else if (std.mem.eql(u8, unit, "ms"))
+        1_000
+    else if (std.mem.eql(u8, unit, "s"))
+        1_000_000
+    else if (std.mem.eql(u8, unit, "m"))
+        60 * 1_000_000
+    else if (std.mem.eql(u8, unit, "h"))
+        3600 * 1_000_000
+    else if (std.mem.eql(u8, unit, "d"))
+        86400 * 1_000_000
+    else if (std.mem.eql(u8, unit, "w"))
+        7 * 86400 * 1_000_000
+    else {
+        common.recordDiag("unknown duration unit '{s}'; expected us, ms, s, m, h, d, or w", .{unit});
+        return error.InvalidDsl;
+    };
+    const mag = std.math.mul(u64, n, mult) catch return error.InvalidDsl;
+    if (neg) {
+        if (mag == 0) return 0;
+        const max_neg: u64 = @as(u64, std.math.maxInt(i64)) + 1;
+        if (mag > max_neg) return error.InvalidDsl;
+        if (mag == max_neg) return std.math.minInt(i64);
+        return -@as(i64, @intCast(mag));
+    }
+    return std.math.cast(i64, mag) orelse error.InvalidDsl;
+}
+
+fn parseCalendarOffsetMinutes(val: std.json.Value) !i16 {
+    switch (val) {
+        .null => return 0,
+        .integer, .number_string => {
+            const mins = try common.expectI64(val);
+            if (mins < -1439 or mins > 1439) {
+                common.recordDiag("calendar_interval offset must be between -1439 and +1439 minutes", .{});
+                return error.InvalidDsl;
+            }
+            return @intCast(mins);
+        },
+        .string => |s| {
+            // Support ISO-8601 UTC offset `±HH:MM` (e.g. "+09:00", "-05:30") or signed whole-minute duration ("+2h", "-30m").
+            if (s.len == 6 and (s[0] == '+' or s[0] == '-') and s[3] == ':' and
+                std.ascii.isDigit(s[1]) and std.ascii.isDigit(s[2]) and
+                std.ascii.isDigit(s[4]) and std.ascii.isDigit(s[5]))
+            {
+                const hh: i32 = @as(i32, s[1] - '0') * 10 + @as(i32, s[2] - '0');
+                const mm: i32 = @as(i32, s[4] - '0') * 10 + @as(i32, s[5] - '0');
+                if (hh > 23 or mm > 59) {
+                    common.recordDiag("invalid calendar_interval offset '{s}'; hours must be 00..23 and minutes 00..59", .{s});
+                    return error.InvalidDsl;
+                }
+                const total: i32 = hh * 60 + mm;
+                return @intCast(if (s[0] == '-') -total else total);
+            }
+            const us = try parseSignedDurationUs(s);
+            if (@rem(us, 60_000_000) != 0) {
+                common.recordDiag("calendar_interval offset '{s}' must be a whole number of minutes", .{s});
+                return error.InvalidDsl;
+            }
+            const mins = @divExact(us, 60_000_000);
+            if (mins < -1439 or mins > 1439) {
+                common.recordDiag("calendar_interval offset must be between -1439 and +1439 minutes", .{});
+                return error.InvalidDsl;
+            }
+            return @intCast(mins);
+        },
+        else => {
+            common.recordDiag("calendar_interval offset must be an integer (minutes) or string (e.g. '+09:00', '-30m')", .{});
+            return error.InvalidDsl;
+        },
+    }
+}
+
 fn parseHistogramInterval(a: A, obj: std.json.ObjectMap, is_date: bool) !search_agg_tree.HistogramInterval {
     const has_cal = obj.get("calendar_interval") != null;
     const has_fix = obj.get("fixed_interval") != null;
@@ -1266,7 +1383,17 @@ fn parseHistogramInterval(a: A, obj: std.json.ObjectMap, is_date: bool) !search_
         defer ps.pop();
         const unit = try parseCalendarUnit(try common.expectString(cv));
         const tz: ?[]const u8 = if (obj.get("time_zone")) |tzv| (if (tzv == .null) null else try a.dupe(u8, try common.expectString(tzv))) else null;
-        return .{ .calendar = .{ .unit = unit, .time_zone = tz, .offset_minutes = 0 } };
+        const offset_minutes: i16 = if (obj.get("offset")) |ov| blk: {
+            if (ov == .null) break :blk 0;
+            if (tz != null) {
+                common.recordDiagKey("offset", "do not specify both 'time_zone' and 'offset' on 'calendar_interval'", .{});
+                return error.InvalidDsl;
+            }
+            const ops = PathScope.push("offset");
+            defer ops.pop();
+            break :blk try parseCalendarOffsetMinutes(ov);
+        } else 0;
+        return .{ .calendar = .{ .unit = unit, .time_zone = tz, .offset_minutes = offset_minutes } };
     }
     if (obj.get("time_zone")) |tzv| if (tzv != .null) {
         common.recordDiagKey("time_zone", "'time_zone' is only supported with 'calendar_interval'", .{});
@@ -1275,7 +1402,10 @@ fn parseHistogramInterval(a: A, obj: std.json.ObjectMap, is_date: bool) !search_
     const iv = obj.get("fixed_interval") orelse obj.get("interval").?;
     if (iv == .string) {
         const width = try parseFixedDurationUs(iv.string);
-        const off: i64 = if (obj.get("offset")) |ov| (if (ov == .string) std.math.cast(i64, try parseFixedDurationUs(ov.string)) orelse return error.InvalidDsl else try common.expectI64(ov)) else 0;
+        const off: i64 = if (obj.get("offset")) |ov| blk: {
+            if (ov == .null) break :blk 0;
+            break :blk if (ov == .string) try parseSignedDurationUs(ov.string) else try common.expectI64(ov);
+        } else 0;
         return .{ .integer = .{ .width = width, .offset = off } };
     }
     const is_int_num = switch (iv) {
@@ -1286,12 +1416,12 @@ fn parseHistogramInterval(a: A, obj: std.json.ObjectMap, is_date: bool) !search_
     if (is_date or is_int_num) {
         const width = try common.expectU64(iv);
         if (width == 0) return error.InvalidDsl;
-        const off: i64 = if (obj.get("offset")) |ov| try common.expectI64(ov) else 0;
+        const off: i64 = if (obj.get("offset")) |ov| (if (ov == .null) 0 else try common.expectI64(ov)) else 0;
         return .{ .integer = .{ .width = width, .offset = off } };
     }
     const width = try common.expectF64(iv);
     if (width <= 0) return error.InvalidDsl;
-    const off: f64 = if (obj.get("offset")) |ov| try common.expectF64(ov) else 0.0;
+    const off: f64 = if (obj.get("offset")) |ov| (if (ov == .null) 0.0 else try common.expectF64(ov)) else 0.0;
     return .{ .float = .{ .width = width, .offset = off } };
 }
 
@@ -1439,8 +1569,8 @@ fn compilePipelineSource(a: A, val: std.json.Value) !search_agg_tree.PipelineSou
         const steps = try a.alloc(search_agg_tree.PipelineStep, arr.len);
         for (arr, steps) |item, *dst| {
             const so = try common.expectObject(item);
-            try common.checkKeys(so, &.{ "agg", "aggregation", "key", "index" });
-            const agg_v = so.get("agg") orelse so.get("aggregation") orelse {
+            try common.checkKeys(so, &.{ "agg", "key", "index" });
+            const agg_v = so.get("agg") orelse {
                 common.recordDiag("pipeline path step requires 'agg'", .{});
                 return error.InvalidDsl;
             };

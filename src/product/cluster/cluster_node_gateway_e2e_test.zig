@@ -2438,7 +2438,7 @@ test "Q-EXT live 2-shard ClusterNode + burnish-http E2E: math/decay/if scoring, 
         try std.testing.expect(std.mem.indexOf(u8, rs.body, "\"key\":\"item-1\"") != null);
         try std.testing.expect(std.mem.indexOf(u8, rs.body, "\"key\":\"item-3\"") == null);
         try std.testing.expect(std.mem.indexOf(u8, rs.body, "\"collapse_key\":\"acme\"") != null);
-        try std.testing.expect(std.mem.indexOf(u8, rs.body, "\"cardinality\":3") != null);
+        try std.testing.expect(std.mem.indexOf(u8, rs.body, "\"value\":3,\"approximate\":true") != null);
         try std.testing.expect(std.mem.indexOf(u8, rs.body, "\"text\":\"laptop\"") != null);
         try std.testing.expect(std.mem.indexOf(u8, rs.body, "\"doc_freq\":3") != null);
         try std.testing.expect(std.mem.indexOf(u8, rs.body, "lazergun") == null);
@@ -2478,7 +2478,7 @@ test "Q-EXT live 2-shard ClusterNode + burnish-http E2E: math/decay/if scoring, 
         try std.testing.expectEqual(@as(u16, 200), rw1.status);
         try std.testing.expect(std.mem.indexOf(u8, rw1.body, "\"collapse_key\":\"acme\"") != null);
         try std.testing.expect(std.mem.indexOf(u8, rw1.body, "\"collapse_key\":\"beta\"") != null);
-        try std.testing.expect(std.mem.indexOf(u8, rw1.body, "\"cardinality\":3") != null);
+        try std.testing.expect(std.mem.indexOf(u8, rw1.body, "\"value\":3,\"approximate\":true") != null);
         try std.testing.expect(std.mem.indexOf(u8, rw1.body, "\"text\":\"laptop\"") != null);
 
         // Extract cursor token and request Page 2 (should return 3rd group: gamma / item-5)
@@ -2495,7 +2495,7 @@ test "Q-EXT live 2-shard ClusterNode + burnish-http E2E: math/decay/if scoring, 
         try std.testing.expectEqual(@as(u16, 200), rw2.status);
         try std.testing.expect(std.mem.indexOf(u8, rw2.body, "\"key\":\"item-5\"") != null);
         try std.testing.expect(std.mem.indexOf(u8, rw2.body, "\"collapse_key\":\"gamma\"") != null);
-        try std.testing.expect(std.mem.indexOf(u8, rw2.body, "\"cardinality\":3") != null);
+        try std.testing.expect(std.mem.indexOf(u8, rw2.body, "\"value\":3,\"approximate\":true") != null);
         try std.testing.expect(std.mem.indexOf(u8, rw2.body, "\"text\":\"laptop\"") != null);
     }
 

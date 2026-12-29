@@ -458,7 +458,7 @@ pub fn executeSearch(
 
     // Non-composite `agg_tree` with hits (`limit > 0` or analytics/vector/window) fuses
     // directly into Search `op = 2` / Window `op = 5` in a SINGLE PASS!
-    const fuse_agg_tree = eff_req.agg_tree.len != 0 and !agg_tree_exec.hasComposite(eff_req.agg_tree);
+    const fuse_agg_tree = eff_req.agg_tree.len != 0 and !agg_tree_exec.hasComposite(eff_req.agg_tree) and !agg_tree_exec.hasFilterPositionsPattern(eff_req.agg_tree);
 
     var fused_agg_opt: ?agg_tree_exec.FusedReducer = if (fuse_agg_tree)
         try agg_tree_exec.FusedReducer.init(a, eff_env.io orelse std.Options.debug_io, eff_req.agg_tree, eff_env.work_units, eff_env.cancelled)

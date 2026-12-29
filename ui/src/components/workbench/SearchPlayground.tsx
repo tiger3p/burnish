@@ -507,7 +507,7 @@ export const SearchPlayground: React.FC<SearchPlaygroundProps> = ({
         dividerBefore: !canWrite,
         disabled: rows.length === 0,
         onSelect: () => {
-          const data = rows.map((h) => ({ _key: hitKeyString(h), score: h.score, ...(h._source ?? {}) }));
+          const data = rows.map((h) => ({ _key: hitKeyString(h), score: h.score, ...(h.source ?? {}) }));
           downloadBlob(`${collection.kind}-page${pageIndex + 1}.json`, stringifyJsonLossless(data, 2), 'application/json');
         },
       },
@@ -520,7 +520,7 @@ export const SearchPlayground: React.FC<SearchPlaygroundProps> = ({
           const cols = ['_key', ...fields.map((f) => f.name)];
           const lines = [cols.map(escapeCsvCell).join(',')];
           for (const h of rows) {
-            const srcFields = (h._source?.fields ?? {}) as Record<string, unknown>;
+            const srcFields = (h.source?.fields ?? {}) as Record<string, unknown>;
             lines.push([hitKeyString(h), ...fields.map((f) => srcFields[f.name])].map(escapeCsvCell).join(','));
           }
           downloadBlob(`${collection.kind}-page${pageIndex + 1}.csv`, lines.join('\n'), 'text/csv;charset=utf-8');
@@ -862,8 +862,8 @@ export const SearchPlayground: React.FC<SearchPlaygroundProps> = ({
               {rows.map((hit) => {
                 const keyStr = hitKeyString(hit);
                 const targetKind = hit.kind ?? collection.kind;
-                const srcFields = (hit._source?.fields ?? {}) as Record<string, unknown>;
-                const srcRefs = (hit._source?.references ?? {}) as Record<string, Array<{ kind: string; key: string }>>;
+                const srcFields = (hit.source?.fields ?? {}) as Record<string, unknown>;
+                const srcRefs = (hit.source?.references ?? {}) as Record<string, Array<{ kind: string; key: string }>>;
                 const refEntries = Object.entries(srcRefs);
                 const isChecked = selectedSet.has(keyStr);
 

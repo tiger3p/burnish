@@ -127,6 +127,10 @@ pub fn parseSearchRequestWithDiag(allocator: A, raw_json: []const u8, diag: ?*Di
             const ps = PathScope.push("kinds");
             defer ps.pop();
             const karr = try common.expectArray(kv);
+            if (karr.len == 0) {
+                common.recordDiag("kinds must be a non-empty array (or omit 'kinds' to search all collections)", .{});
+                return error.InvalidDsl;
+            }
             const kinds = try sa.alloc([]const u8, karr.len);
             for (karr, kinds) |item, *dst| dst.* = try common.expectString(item);
             try sb.setKinds(kinds);
@@ -143,10 +147,12 @@ pub fn parseSearchRequestWithDiag(allocator: A, raw_json: []const u8, diag: ?*Di
 
     var req_limit: u64 = 10;
     if (root.get("limit")) |lv| {
-        const ps = PathScope.push("limit");
-        defer ps.pop();
-        req_limit = try common.expectU64(lv);
-        sb.setLimit(req_limit);
+        if (lv != .null) {
+            const ps = PathScope.push("limit");
+            defer ps.pop();
+            req_limit = try common.expectU64(lv);
+            sb.setLimit(req_limit);
+        }
     }
 
     var req_offset: u32 = 0;
@@ -214,22 +220,33 @@ pub fn parseSearchRequestWithDiag(allocator: A, raw_json: []const u8, diag: ?*Di
         if (qv != .null) {
             const ps = PathScope.push("query");
             defer ps.pop();
+            c.current_pred_origin = "query";
             query_root = try pred_mod.compilePredicate(&c, &dag, qv, .root, true, 0);
         }
     }
 
     var filter_root: ?u32 = null;
+    var has_filter = false;
     if (root.get("filter")) |fv| {
         if (fv != .null) {
+            has_filter = true;
             const ps = PathScope.push("filter");
             defer ps.pop();
+            c.current_pred_origin = "filter";
             filter_root = try pred_mod.compilePredicate(&c, &dag, fv, .root, true, 0);
         }
     }
 
     // Combine `query` + `filter` into `Search.query`.
     if (query_root == null and filter_root == null) {
-        if (has_sim) {
+        if (has_filter) {
+            // Pure `filter`-only search whose clauses all lifted into `relations`/`cmp`:
+            // emit `boolean { filter: [match_all] }` so score is consistently 0.0 (same as
+            // index-backed `filter`-only searches) instead of 1.0 (`match_all`).
+            const ma = try dag.emit(.match_all);
+            const root_id = try dag.emit(.{ .boolean = .{ .filter = try sa.dupe(u32, &.{ma}) } });
+            try sb.setQueryPlan(try dag.buildPlan(root_id, sim));
+        } else if (has_sim) {
             const ma = try dag.emit(.match_all);
             try sb.setQueryPlan(try dag.buildPlan(ma, sim));
         } else {
@@ -258,9 +275,9 @@ pub fn parseSearchRequestWithDiag(allocator: A, raw_json: []const u8, diag: ?*Di
 
     // Compile deferred pure-value `cmp` predicates now that all `relation` aliases exist.
     for (c.deferred_val_preds.items) |vp| {
-        const ps = PathScope.push("filter");
+        const ps = PathScope.push(vp.origin);
         defer ps.pop();
-        if (try expr_mod.compileValuePredicate(&c, &c.root_values, vp, true, 0)) |pid| {
+        if (try expr_mod.compileValuePredicate(&c, &c.root_values, vp.val, true, 0)) |pid| {
             try c.root_values.pred_roots.append(sa, pid);
         }
     }
@@ -544,12 +561,20 @@ fn compileByQueryValue(
 
     if (root.get("kinds")) |kv| {
         if (kv != .null) {
+            const ps = PathScope.push("kinds");
+            defer ps.pop();
             const karr = try common.expectArray(kv);
-            if (karr.len == 0) return error.InvalidDsl;
+            if (karr.len == 0) {
+                common.recordDiag("kinds must be a non-empty array", .{});
+                return error.InvalidDsl;
+            }
             const kinds = try aa.alloc([]const u8, karr.len);
             for (karr, kinds) |item, *dst| {
                 const s = try common.expectString(item);
-                if (s.len == 0) return error.InvalidDsl;
+                if (s.len == 0) {
+                    common.recordDiag("kind name must not be empty", .{});
+                    return error.InvalidDsl;
+                }
                 dst.* = try aa.dupe(u8, s);
             }
             input.kinds = kinds;
@@ -1014,8 +1039,10 @@ test "DSL compiles all 4 orthogonal blocks (Pipeline, Predicate, Expression, Ret
     try std.testing.expect(s.analytics.predicates[0] == .compare_bindings);
     try std.testing.expectEqual(@as(usize, 2), s.select_names.len);
     try std.testing.expectEqualStrings("discount", s.select_names[0]);
-    try std.testing.expectEqual(@as(usize, 2), s.agg_names.len);
-    try std.testing.expectEqualStrings("total_views", s.agg_names[0]);
+    try std.testing.expectEqual(@as(usize, 1), s.agg_tree.len);
+    try std.testing.expectEqualStrings("total_views", s.agg_tree[0].name);
+    try std.testing.expectEqual(@as(usize, 1), s.agg_names.len);
+    try std.testing.expectEqualStrings("avg_discount", s.agg_names[0]);
     try std.testing.expectEqual(@as(usize, 1), s.analytics.suggests.len);
     try std.testing.expectEqual(@as(usize, 1), s.include.len);
     try std.testing.expectEqual(@as(usize, 1), s.include[0].children.len);
@@ -1777,38 +1804,40 @@ test "ZS-390 DSL parseRangeBound, projection SSOT, include targets, and bool lif
 
     // 4. Pure-value & pure-relation `bool` lifting validates optional `should` and supports `msm: 0`.
     try std.testing.expectError(error.InvalidDsl, parseSearchRequest(a,
-        \\{"filter":{"bool":{"must":[{"cmp":{"op":"gt","left":"a","right":1}}],"should":[{"cmp":"bogus"}]}}}
+        \\{"filter":{"bool":{"must":[{"cmp":{"op":"gt","left":{"field":"a"},"right":1}}],"should":[{"cmp":"bogus"}]}}}
     ));
     try std.testing.expectError(error.InvalidDsl, parseSearchRequest(a,
         \\{"filter":{"bool":{"must":[{"relation":{"field":"author","targets":["user"]}}],"should":[{"relation":{"invalid":1}}]}}}
     ));
     {
         var sb = try parseSearchRequest(a,
-            \\{"filter":{"bool":{"should":[{"cmp":{"op":"gt","left":"a","right":1}}],"minimum_should_match":0}}}
+            \\{"filter":{"bool":{"should":[{"cmp":{"op":"gt","left":{"field":"a"},"right":1}}],"minimum_should_match":0}}}
         );
         defer sb.deinit();
         const s = try sb.build();
-        try std.testing.expect(s.query == .match_all);
+        const root = s.query.plan.nodes[s.query.plan.root];
+        try std.testing.expectEqual(@as(usize, 1), root.boolean.filter.len);
+        try std.testing.expect(s.query.plan.nodes[root.boolean.filter[0]] == .match_all);
         try std.testing.expectEqual(@as(usize, 0), s.analytics.predicates.len);
     }
     {
         // `(a > 1) OR TRUE` and `bool.should(eff_msm=1)` with a later tautological branch MUST roll back
         // earlier children completely (0 leaked predicates/fields, not silently filtering by `a > 1`).
         var sb1 = try parseSearchRequest(a,
-            \\{"filter":{"or":[{"cmp":{"op":"gt","left":"a","right":1}},{"bool":{"should":[{"cmp":{"op":"eq","left":"b","right":2}}],"minimum_should_match":0}}]}}
+            \\{"filter":{"or":[{"cmp":{"op":"gt","left":{"field":"a"},"right":1}},{"bool":{"should":[{"cmp":{"op":"eq","left":{"field":"b"},"right":2}}],"minimum_should_match":0}}]}}
         );
         defer sb1.deinit();
         const s1 = try sb1.build();
-        try std.testing.expect(s1.query == .match_all);
+        try std.testing.expectEqual(@as(usize, 1), s1.query.plan.nodes[s1.query.plan.root].boolean.filter.len);
         try std.testing.expectEqual(@as(usize, 0), s1.analytics.predicates.len);
         try std.testing.expectEqual(@as(usize, 0), s1.analytics.fields.len);
 
         var sb2 = try parseSearchRequest(a,
-            \\{"filter":{"bool":{"should":[{"cmp":{"op":"gt","left":"a","right":1}},{"bool":{"should":[{"cmp":{"op":"eq","left":"b","right":2}}],"minimum_should_match":0}}]}}}
+            \\{"filter":{"bool":{"should":[{"cmp":{"op":"gt","left":{"field":"a"},"right":1}},{"bool":{"should":[{"cmp":{"op":"eq","left":{"field":"b"},"right":2}}],"minimum_should_match":0}}]}}}
         );
         defer sb2.deinit();
         const s2 = try sb2.build();
-        try std.testing.expect(s2.query == .match_all);
+        try std.testing.expectEqual(@as(usize, 1), s2.query.plan.nodes[s2.query.plan.root].boolean.filter.len);
         try std.testing.expectEqual(@as(usize, 0), s2.analytics.predicates.len);
         try std.testing.expectEqual(@as(usize, 0), s2.analytics.fields.len);
     }
@@ -1816,14 +1845,14 @@ test "ZS-390 DSL parseRangeBound, projection SSOT, include targets, and bool lif
         // Optional `should` inline `rel` with nested `"as": "leaked"` MUST NOT leak `"leaked"` into `stage_aliases`,
         // and optional `should` using a stage `let` MUST NOT corrupt pre-existing stage `let_cache`.
         try std.testing.expectError(error.InvalidDsl, parseSearchRequest(a,
-            \\{"filter":{"bool":{"must":[{"cmp":{"op":"gt","left":"a","right":1}}],
+            \\{"filter":{"bool":{"must":[{"cmp":{"op":"gt","left":{"field":"a"},"right":1}}],
             \\  "should":[{"cmp":{"op":"gt","left":{"rel":{"field":"author","targets":["user"],"where":{"relation":{"as":"leaked","field":"org","targets":["org"]}}},"reduce":"count"},"right":0}}]}},
             \\ "select":{"x":{"rel":"leaked","reduce":"count"}}}
         ));
         var sb_let = try parseSearchRequest(a,
             \\{"filter":{"and":[
-            \\  {"relation":{"as":"au","field":"author","targets":["user"],"let":{"k":{"add":["score",1]}}}},
-            \\  {"bool":{"must":[{"cmp":{"op":"gt","left":"a","right":1}}],
+            \\  {"relation":{"as":"au","field":"author","targets":["user"],"let":{"k":{"add":[{"field":"rep"},1]}}}},
+            \\  {"bool":{"must":[{"cmp":{"op":"gt","left":{"field":"a"},"right":1}}],
             \\    "should":[{"cmp":{"op":"gt","left":{"rel":"au","reduce":"max","expr":{"let":"k"}},"right":0}}]}}
             \\]},
             \\ "select":{"m":{"rel":"au","reduce":"max","expr":{"let":"k"}}}}
@@ -1928,4 +1957,155 @@ test "DSL bool minimum_should_match=0, bool must_not cmp lift, and retrieve.bran
         const ubq = try compileByQueryValue(a, &arena, @splat(0x11), @splat(0x22), true, ubq_json.value, .{ .nodes = 64, .depth = 8 });
         try std.testing.expect(ubq.input.patch_body.len != 0);
     }
+}
+
+test "ZS-485..488 unified DSL semantics: bare-string guards, agg unification, calendar offset, filters, MSM, range, nested, prefetch, and rel" {
+    const a = std.testing.allocator;
+    var diag: Diagnostic = .{};
+
+    // B1: bare string in sort.by, collapse.by, and top_hits.sort.by MUST be rejected (Schema-First).
+    try std.testing.expectError(error.InvalidDsl, parseSearchRequestWithDiag(a, "{\"sort\":[{\"by\":\"price\",\"order\":\"asc\"}]}", &diag));
+    try std.testing.expectError(error.InvalidDsl, parseSearchRequestWithDiag(a, "{\"collapse\":{\"by\":\"brand\"}}", &diag));
+    try std.testing.expectError(error.InvalidDsl, parseSearchRequestWithDiag(a, "{\"aggs\":{\"t\":{\"top_hits\":{\"sort\":[{\"by\":\"price\"}]}}}}", &diag));
+
+    // B2 + B4 + B11 + B13: standard field aggs route to agg_tree; calendar_interval offset parses and rejects time_zone+offset;
+    // filters allows a bucket literally named "filters"; cyclic let in ScriptEmit returns InvalidDsl; metric_order rejects direction+order.
+    {
+        var sb = try parseSearchRequestWithDiag(a,
+            \\{
+            \\  "kinds": ["orders"],
+            \\  "limit": null,
+            \\  "aggs": {
+            \\    "cats": { "terms": { "field": "category" } },
+            \\    "cal_off": { "date_histogram": { "field": "ts", "calendar_interval": "day", "offset": "+09:00" } },
+            \\    "cal_dur": { "date_histogram": { "field": "ts", "calendar_interval": "day", "offset": "-30m" } },
+            \\    "fix_neg": { "date_histogram": { "field": "ts", "fixed_interval": "1h", "offset": "-15m" } },
+            \\    "buckets": { "filters": { "filters": { "term": { "field": "cat", "value": "filters" } } } }
+            \\  }
+            \\}
+        , &diag);
+        defer sb.deinit();
+        const s = try sb.build();
+        try std.testing.expectEqual(@as(u64, 10), s.limit);
+        try std.testing.expectEqual(@as(usize, 1), s.analytics.aggregates.len);
+        try std.testing.expectEqual(@as(usize, 4), s.agg_tree.len);
+        try std.testing.expectEqual(@as(i16, 540), s.agg_tree[0].kind.histogram.interval.calendar.offset_minutes);
+        try std.testing.expectEqual(@as(i16, -30), s.agg_tree[1].kind.histogram.interval.calendar.offset_minutes);
+        try std.testing.expectEqual(@as(i64, -15 * 60 * 1_000_000), s.agg_tree[2].kind.histogram.interval.integer.offset);
+        try std.testing.expectEqualStrings("filters", s.agg_tree[3].kind.filters[0].name);
+    }
+    try std.testing.expectError(error.InvalidDsl, parseSearchRequestWithDiag(a,
+        \\{"aggs":{"d":{"date_histogram":{"field":"ts","calendar_interval":"day","time_zone":"UTC","offset":"+01:00"}}}}
+    , &diag));
+    try std.testing.expectError(error.InvalidDsl, parseSearchRequestWithDiag(a,
+        \\{"let":{"a":{"add":[{"let":"b"},1]},"b":{"add":[{"let":"a"},1]}},"aggs":{"s":{"stats":{"of":{"let":"a"}}}}}
+    , &diag));
+    try std.testing.expectError(error.InvalidDsl, parseSearchRequestWithDiag(a,
+        \\{"aggs":{"t":{"terms":{"field":"cat","metric_order":{"child":"s","metric":"avg","direction":"desc","order":"asc"}},"aggs":{"s":{"stats":{"field":"p"}}}}}}
+    , &diag));
+
+    // B6: polymorphic `rel` reduction (2+ targets, omitted targets, or polymorphic ancestor hop) rejected at DSL compile time.
+    try std.testing.expectError(error.InvalidDsl, parseSearchRequestWithDiag(a,
+        \\{"select":{"x":{"rel":{"field":"ref","targets":["users","bots"]},"reduce":"count"}}}
+    , &diag));
+    try std.testing.expectError(error.InvalidDsl, parseSearchRequestWithDiag(a,
+        \\{"select":{"x":{"rel":{"field":"ref"},"reduce":"count"}}}
+    , &diag));
+    try std.testing.expectError(error.InvalidDsl, parseSearchRequestWithDiag(a,
+        \\{"filter":{"relation":{"field":"ref","where":{"relation":{"as":"leaf","field":"org","targets":["orgs"]}}}},
+        \\ "select":{"x":{"rel":"leaf","reduce":"count"}}}
+    , &diag));
+
+    // B7 + null bounds in json_nested.where: match/match_phrase emits `.analyzed_text` and range accepts `null` bounds.
+    {
+        var sb = try parseSearchRequestWithDiag(a,
+            \\{"filter":{"json_nested":{"field":"meta","path":["items"],"where":{"and":[
+            \\  {"match":{"field":"desc","text":"Fast, Reliable!"}},
+            \\  {"range":{"field":"price","gte":10,"lte":null}}
+            \\]}}}}
+        , &diag);
+        defer sb.deinit();
+        const s = try sb.build();
+        var saw_analyzed = false;
+        for (s.query.plan.nodes) |nd| {
+            if (nd == .json_nested) {
+                for (nd.json_nested.nodes) |jn| {
+                    if (jn == .analyzed_text) {
+                        saw_analyzed = true;
+                        try std.testing.expectEqualStrings("Fast, Reliable!", jn.analyzed_text.text);
+                    }
+                }
+            }
+        }
+        try std.testing.expect(saw_analyzed);
+    }
+
+    // B8: `not` uses `.filter = [match_all]` (score 0.0, matching `bool.must_not`), and lifted `filter`-only uses `.filter = [match_all]`.
+    {
+        var sb = try parseSearchRequest(a, "{\"query\":{\"not\":{\"term\":{\"field\":\"status\",\"value\":\"archived\"}}}}");
+        defer sb.deinit();
+        const s = try sb.build();
+        const root = s.query.plan.nodes[s.query.plan.root].boolean;
+        try std.testing.expectEqual(@as(usize, 0), root.must.len);
+        try std.testing.expectEqual(@as(usize, 1), root.filter.len);
+        try std.testing.expectEqual(@as(usize, 1), root.must_not.len);
+    }
+
+    // B9: match/multi_match reject `minimum_should_match` with `operator: "and"` and reject `minimum_should_match: 0`.
+    try std.testing.expectError(error.InvalidDsl, parseSearchRequest(a,
+        \\{"query":{"match":{"field":"body","text":"a b","operator":"and","minimum_should_match":1}}}
+    ));
+    try std.testing.expectError(error.InvalidDsl, parseSearchRequest(a,
+        \\{"query":{"match":{"field":"body","text":"a b","minimum_should_match":0}}}
+    ));
+    try std.testing.expectError(error.InvalidDsl, parseSearchRequest(a,
+        \\{"query":{"multi_match":{"fields":["title","body"],"text":"a b","operator":"and","minimum_should_match":1}}}
+    ));
+
+    // B10 + E3 + E6: range accepts null bounds, point box arrays, and rejects non-concrete `integer`/`real` types.
+    {
+        var sb = try parseSearchRequest(a,
+            \\{"filter":{"and":[
+            \\  {"range":{"field":"price","gte":10,"lte":null}},
+            \\  {"range":{"field":"coords","gte":[0.0,1.0],"lte":[5.0,6.0]}}
+            \\]}}
+        );
+        defer sb.deinit();
+        const s = try sb.build();
+        var saw_pt = false;
+        for (s.query.plan.nodes) |nd| if (nd == .point_range) {
+            saw_pt = true;
+        };
+        try std.testing.expect(saw_pt);
+    }
+    try std.testing.expectError(error.InvalidDsl, parseSearchRequest(a,
+        \\{"filter":{"range":{"field":"price","gte":1,"type":"integer"}}}
+    ));
+
+    // B12 + E4: prefetch honors mmr.candidates, branch leaf `size` is optional, and page+score_threshold without size is rejected.
+    {
+        var sb = try parseSearchRequest(a,
+            \\{"limit":10,"retrieve":{
+            \\  "prefetch":[{"vector":{"field":"emb_q","nearest":{"dense":[1,0]}}},{"lexical":"match_all"}],
+            \\  "fuse":{"rrf":60},
+            \\  "rescore":{"vector":{"field":"emb","nearest":{"dense":[1,0]}}},
+            \\  "mmr":{"field":"emb","candidates":180,"lambda":0.6}
+            \\}}
+        );
+        defer sb.deinit();
+        const s = try sb.build();
+        try std.testing.expectEqual(@as(u32, 180), s.retrieve_ext.rescore_stages[0].size);
+        try std.testing.expectEqual(@as(u32, 180), s.window.?.branches[0].size);
+    }
+    try std.testing.expectError(error.InvalidDsl, parseSearchRequest(a,
+        \\{"page":{"lifetime_ms":5000},"retrieve":{"vector":{"field":"emb","nearest":{"dense":[1,0]},"score_threshold":0.5}}}
+    ));
+
+    // E7: empty kinds rejected, and query-origin deferred `cmp` reports exact `"query"` diagnostic path.
+    try std.testing.expectError(error.InvalidDsl, parseSearchRequestWithDiag(a, "{\"kinds\":[]}", &diag));
+    try std.testing.expectEqualStrings("kinds", diag.path());
+    try std.testing.expectError(error.InvalidDsl, parseSearchRequestWithDiag(a,
+        \\{"query":{"cmp":{"op":"gt","left":{"rel":"missing_alias","reduce":"count"},"right":0}}}
+    , &diag));
+    try std.testing.expect(std.mem.startsWith(u8, diag.path(), "query."));
 }

@@ -357,7 +357,7 @@ pub fn parseEntityGetQuery(aa: A, query: []const u8, default_domain: ?[16]u8) !E
             } else if (std.mem.eql(u8, k, "domain")) {
                 if (domain_opt != null) return error.InvalidQueryParam;
                 domain_opt = json_out.decodeHexFixed(16, v) catch return error.InvalidQueryParam;
-            } else if (std.mem.eql(u8, k, "source") or std.mem.eql(u8, k, "_source")) {
+            } else if (std.mem.eql(u8, k, "source")) {
                 if (saw_source) return error.InvalidQueryParam;
                 saw_source = true;
                 use_filter = true;

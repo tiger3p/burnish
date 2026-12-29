@@ -44,9 +44,11 @@ Summary    : aggs, suggest, exact_count
 Output     : source, select, include, highlight, explain, offset, limit, page
 ```
 
-- `kinds`: 생략 시 권한 범위 내 전체 컬렉션.
+- `kinds`: 생략 시 권한 범위 내 전체 컬렉션(빈 배열 `[]`은 오류).
 - `offset` vs `page`: `offset`은 얕은 페이지 이동용(`offset + limit <= 10_000` 상한 가드), `page`는 동일 HLC 스냅샷의 깊은 커서 페이징용이다. `offset > 0`과 `page != null`의 동시 지정은 오류(`InvalidDsl`)다.
+- 실행 순서와 점수 계약: `retrieve` (`branches`/`fuse`/`prefetch` `rescore` → `rerank`) → `score` (`{"var": "score"}`는 `rerank`가 있으면 리랭크 후 점수를 관측) → `min_score` → `mmr` (점수 내림차순 상위 후보에서 다양성 선택) → `sort` / `collapse`. `query` 없이 `filter`만 지정한 질의는 인덱스·`cmp`·`relation` 리프팅 여부와 무관하게 일관된 점수 `0.0`을 반환하며, `not`은 `bool.must_not`과 동일하게 점수 `0.0`으로 동작한다.
 - `min_score`: 유한 실수. `retrieve` 브랜치별 `score_threshold`와 최상위 `min_score`를 모두 지원한다. 최상위 `min_score`는 최종 점수(융합·리랭크·`score` 수식 반영 후) 기준으로 적용하며, `exact_count`/`aggs` 모집단 정확성 계약을 깨지 않도록 히트 필터링 의미를 문서·응답에 일관되게 유지한다(브랜치 `score_threshold`는 융합 전 해당 브랜치 후보에서 제거).
+- 응답 원문 대칭성: 요청 키 `"source"`에 맞춰 모든 JSON 응답(`hits[].source`, `inner_hits[].source`, `top_hits[].source`, `included.<kind>.<key>.source`, Point-GET `source`)이 동일한 `"source"` 키를 사용한다.
 
 ### 2.2 Predicate (조건 대수 — 모든 조건 위치 공통)
 
@@ -55,16 +57,16 @@ Output     : source, select, include, highlight, explain, offset, limit, page
 | 분류 | 연산자 | 핵심 필드 |
 |---|---|---|
 | 기본 | `"match_all"`, `"match_none"` | 단위 문자열 |
-| 자연어 (분석) | `match` | `field`, `text`, `operator` (`"or"`\|`"and"`), `minimum_should_match?`, `fuzziness?`, `prefix_length?`, `synonyms?` (`bool`, 기본 `true`), `boost?` |
+| 자연어 (분석) | `match` | `field`, `text`, `operator` (`"or"`\|`"and"`), `minimum_should_match?` (`>= 1`, `operator: "or"` 전용), `fuzziness?`, `prefix_length?`, `synonyms?` (`bool`, 기본 `true`), `boost?` |
 | 자연어 구문 | `match_phrase` | `field`, `text`, `slop?` (기본 `0`), `synonyms?`, `boost?` |
-| 다중 필드 자연어 | `multi_match` | `fields` (`["title^3", "body"]`), `text`, `type` (`"best_fields"`\|`"most_fields"`\|`"cross_fields"`), `tie_breaker?`, `operator?`, `minimum_should_match?`, `fuzziness?`, `synonyms?` |
+| 다중 필드 자연어 | `multi_match` | `fields` (`["title^3", "body"]`), `text`, `type` (`"best_fields"`\|`"most_fields"`\|`"cross_fields"`), `tie_breaker?`, `operator?`, `minimum_should_match?` (`>= 1`, `operator: "or"` 전용), `fuzziness?`, `synonyms?` |
 | 쿼리 문자열 | `query_string` | `text`, `fields?`, `default_operator?` (`"or"`\|`"and"`), `tie_breaker?`, `synonyms?`, `fuzzy_max_expansions?` |
 | 정확·집합·존재 | `term`, `terms`, `exists` | `term`: `{field, value}` · `terms`: `{field, values: [...]}` · `exists`: `"field"` 또는 `{field}` |
-| 개방/폐쇄 범위 | `range` | `field`, `gt?`, `gte?`, `lt?`, `lte?`, `type?` (생략 시 서버 `Schema`에서 자동 추론; 숫자·날짜·IP·문자열·포인트 지원) |
+| 개방/폐쇄 범위 | `range` | `field`, `gt?`, `gte?`, `lt?`, `lte?` (`null`은 경계 미지정), `type?` (생략 시 서버 `Schema`에서 자동 추론; 숫자·날짜·IP·문자열·포인트 배열 박스 지원) |
 | 사전 확장 | `prefix`, `wildcard`, `fuzzy`, `regex` | `field`, `text`, `limit?`, `rewrite?`, `max_edits?`, `prefix_length?`, `transpositions?`, `case_insensitive?` |
-| 위치 대수 (재귀) | `positions` | `field`, `scoring?` (`"span"`\|`{"interval": {pivot, exponent}}`), `root`: 재귀 노드 (`term`, `analyzed`, `pattern`, `or`, `near`, `phrase`, `repeating`, `filter`, `position_range`, `excluding`, `containing`, `within`, `relation`, `at_least`, `field_mask`, `extend`, `none`) |
+| 위치 대수 (재귀) | `positions` | `field`, `scoring?` (`"span"`\|`{"interval": {pivot, exponent}}`), `root`: 재귀 노드 (`term`, `analyzed`, `pattern`, `or`, `near`, `phrase`, `repeating`, `filter`, `position_range`, `excluding`, `containing`, `within`, `relation`, `at_least`, `field_mask`, `extend`, `none`) — 검색·`by_query`·`aggs.filters` 전 경로 지원 |
 | 공간 · IP | `geo_box`, `geo_distance`, `geo_polygons`, `geo_shape`, `ip_range`, `point_range` | 기존 공간·IP 스펙 유지 (단일 태그 통일) |
-| JSON | `json_path`, `json_nested` | `json_nested`: `{field, path?, where: <Predicate>, inner_hits?: {name?, size?, offset?, sort?, source?}}` — 구 `musts/shoulds` 평면 배열 제거, `Predicate` 재귀 문법 사용 |
+| JSON | `json_path`, `json_nested` | `json_nested`: `{field, path?, where: <Predicate>, inner_hits?: {name?, size?, offset?, sort?, source?}}` — `where`의 `match`/`match_phrase`는 JSON 필드의 스키마 분석기(`analyzed_strings: true`)로 토큰화하며, 사전 토큰화된 정확 매칭은 `text`를 사용 |
 | 표현식 비교 | `cmp` | `{op: "eq"\|"ne"\|"lt"\|"le"\|"gt"\|"ge", left: <Expr>, right: <Expr>}` — 양변 모두 임의 `Expression` 허용 (`Binding vs Binding` 정공법) |
 | 논리 조합 | `and`, `or`, `not`, `bool`, `dis_max`, `boost`, `constant_score` | `and`/`or`: `[<Predicate>, ...]`, `not`: `<Predicate>`, `bool`: `{must?, filter?, should?, must_not?, minimum_should_match?}` |
 | 분산 관계 세미조인 | `relation` | `{as?, field, direction? ("outgoing"\|"incoming"), targets? (string[] 또는 생략=다형성), where?: <Predicate>, let?: {...}}` — `and`/`or`/`not`/`bool` 내부 어디서나 로컬 조건과 자유롭게 조합 가능 (`OR(로컬, 관계)` 포함) |
@@ -74,9 +76,9 @@ Output     : source, select, include, highlight, explain, offset, limit, page
 `let`, `score`, `sort`, `select`, `aggs`, `collapse`, `cmp`가 모두 동일한 `Expression` 문법을 사용한다.
 
 - **리터럴**: 일반 JSON 원시값(`42`, `3.14`, `"active"`, `true`, `null`).
-- **필드 참조**: `{"field": "price"}` 또는 고급 투영 `{"field": "meta", "type?": "...", "selector?": "min"|"max"|"middle_min"|"middle_max", "json?": {"path": [...], "type": "..."}, "spatial?": ...}`. `type` 생략 시 와이어에 `Kind.auto`를 기록하고 서버가 `Schema`에서 자동 해석한다.
-- **이름 참조**: `{"let": "recency"}` (`let`에 정의된 재사용 식), `{"var": "score"}` (기본/융합 점수 — `score`·`sort` 전용; 최종 히트 점수는 응답 `hit.score`에 항상 포함된다).
-- **관계 축약 참조**:
+- **필드 참조**: `{"field": "price"}` 또는 고급 투영 `{"field": "meta", "type?": "...", "selector?": "min"|"max"|"middle_min"|"middle_max", "json?": {"path": [...], "type": "..."}, "spatial?": ...}`. `type` 생략 시 와이어에 `Kind.auto`를 기록하고 서버가 `Schema`에서 자동 해석한다. `sort[].by`, `collapse.by`, `top_hits.sort[].by`는 상수 문자열 함정을 막기 위해 반드시 표현식/필드 객체(`{"field": ...}`, `{"var": "score"}`)만 허용하며 bare 문자열을 거부한다.
+- **이름 참조**: `{"let": "recency"}` (`let`에 정의된 재사용 식), `{"var": "score"}` (기본/융합/리랭크 점수 — `score`·`sort` 전용; 최종 히트 점수는 응답 `hit.score`에 항상 포함된다).
+- **관계 축약 참조** (모든 홉에 명시적 단일 대상 kind 필수; 다중 `targets`·생략 `targets`·다형성 조상 홉은 컴파일 시점 거부):
   - 기존 명명된 `relation` 스테이지 재사용: `{"rel": "author", "reduce": "max", "field": "reputation", "population?": "targets"|"paths", "where?": <Predicate>}`
   - 독립 좌측 조인(필터 강제 없음): `{"rel": {"field": "cited_by", "direction": "incoming", "targets": ["articles"], "where?": <Predicate>}, "reduce": "count"}`
 - **연산자**:
@@ -92,17 +94,19 @@ Output     : source, select, include, highlight, explain, offset, limit, page
   - `{"lexical": <Predicate>, "similarity?": {...}, "size?": u32, "weight?": f32, "score_threshold?": f32}`
   - `{"vector": {"field": "...", "nearest"|"recommend_best_score"|"recommend_sum_scores"|"context"|"discover"|"feedback": ..., "nav?": {"mode": "automatic"|"exact"|"ann", "ef_search?": u32, "visit_limit?": u32}, "score_threshold?": f32}, "size?": u32, "weight?": f32}`
 - **다중 브랜치 융합**:
-  - `{"fuse": "dbsf" | {"rrf": f32}, "branches": [<Retrieve>, ...], "size": u32}`
+  - `{"fuse": "dbsf" | "none" | {"rrf": f32}, "branches": [<Retrieve>, ...], "size?": u32}` (리프·루트 `size` 생략 시 `max(limit + offset, mmr.candidates, 100)`)
 - **다단계 `prefetch` 리스코어 (최대 깊이 4)**:
-  - `{"prefetch": [<Retrieve>, ...] | <Retrieve>, "rescore": {"vector": {...}, "missing?": "drop"|"zero"}, "size": u32}`
+  - `{"prefetch": [<Retrieve>, ...] | <Retrieve>, "rescore": {"vector": {...}, "missing?": "drop"|"zero", "score_threshold?": f32}, "size?": u32}`
 - **후처리 단계 (조합 가능)**:
   - `"rerank": [{"name": "...", "version?": u64, "context?": "...", "keep": u32, "features": [...]}]`
   - `"mmr": {"field": "embedding", "lambda": 0.5, "candidates?": 100}`
+  - 커서 페이징(`page != null`)과 단일 `vector` `score_threshold`를 결합할 때는 명시적 `size`(제한 후보 창) 또는 최상위 `min_score`(전체 코퍼스 페이징)를 사용한다.
 
 ### 2.5 명명된 맵: `aggs`, `select`, `suggest`, `include`
 
 - **`aggs`**: `{ "<name>": { "<agg_type>": {...}, "aggs?": { ... }, "pipelines?": { ... } } }`
-  - 지원 타입: `count`, `sum`, `min`, `max`, `avg`, `stats` (`extended?`, `script?`), `scripted_metric`, `cardinality` (`mode`: `"hll"`\|`"exact"`, `precision?`), `percentiles` (`percents`, `mode`: `"tdigest"`\|`"exact"`, `compression?`), `top_hits` (`size`, `offset?`, `sort?`, `source?`, `fields?`), `terms` (`size?`, `order?`, `metric_order?`), `multi_terms`, `composite` (`size`, `sources`, `after?`), `facet` (`root?`, `depth?`, `encoding?`), `ranges`, `filters`, `histogram`, `date_histogram` (`fixed_interval?` | `calendar_interval?`, `time_zone?`, `offset?`, `hard_bounds?`, `extended_bounds?`, `min_doc_count?`), `nested` (`field`, `path`, `where?`).
+  - 지원 타입: `count`, `sum`, `min`, `max`, `avg`, `stats` (`extended?`, `of?`), `scripted_metric`, `cardinality` (`mode`: `"hll"`\|`"exact"`, `precision?`), `percentiles` (`percents`, `mode`: `"tdigest"`\|`"exact"`, `compression?`), `top_hits` (`size`, `offset?`, `sort?`, `source?`, `fields?`), `terms` (`size?`, `order?`, `metric_order?`), `multi_terms`, `composite` (`size`, `sources`, `after?`), `facet` (`root?`, `depth?`, `encoding?`), `ranges`, `filters` (`{ "<bucket>": <Predicate>, ... }` 단일 평면 맵), `histogram`, `date_histogram` (`fixed_interval?` | `calendar_interval?`, `time_zone?` 또는 `offset?` [`±HH:MM` / 정수 분 / 부호 기간, 상호 배타], `hard_bounds?`, `extended_bounds?`, `min_doc_count?`), `nested` (`field`, `path`, `where?`).
+  - 응답 스키마 단일화: 모든 DSL `aggs` 항목은 `matched_docs`, `missing_docs`, 통계(`count`/`min`/`max`/`sum`/`avg`), 카디널리티(`value`/`approximate`), 버킷(`buckets: [{key, doc_count, ...}]`)의 단일 키 규약으로 직렬화된다.
   - `pipelines`: `sum_bucket`, `avg_bucket`, `min_bucket`, `max_bucket`, `cumulative_sum`, `derivative`, `moving_average`.
 - **`select`**: `{ "<name>": <Expr> }` → 히트별 `values: { "<name>": scalar }`로 반환.
 - **`suggest`**: `{ "<name>": { "field", "text", "mode?": "prefix"|"fuzzy"|"fuzzy_prefix", "size?", "max_edits?", "prefix_length?", "transpositions?" } }`.
@@ -153,6 +157,8 @@ Output     : source, select, include, highlight, explain, offset, limit, page
 - [query.zig](../../src/protocol/search/query.zig):
   - `Node` 추가 태그: `analyzed_match = 23`, `analyzed_phrase = 24`, `multi_match = 25`, `query_string = 26`, `terms = 27`, `range = 28` (개방/폐쇄 + 스키마 자동 추론), `blended_terms = 29`, `relation_ref = 30` (분산 실행기가 `membership_slot`으로 치환), `membership_slot = 31` (내부 샤드 RPC 전용).
   - `Boolean`: `filter: []const u32 = &.{}` 추가.
+- [filters.zig](../../src/protocol/search/filters.zig):
+  - `JsonNode` 추가 태그: `analyzed_text = 5` (`json_nested.where`의 `match`/`match_phrase`를 JSON 필드 분석기로 하강).
 - [positions.zig](../../src/protocol/search/positions.zig):
   - `Node` 추가 태그: `analyzed = 16`, `pattern = 17`, `at_least = 18`.
 - [values.zig](../../src/protocol/search/values.zig):

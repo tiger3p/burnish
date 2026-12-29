@@ -303,7 +303,7 @@ fn parseFuseValue(wb: *sdk.WindowBuilder, fv: std.json.Value) !void {
     }
 }
 
-fn compileBranchEntry(c: *Compiler, wb: *sdk.WindowBuilder, thresholds: *std.ArrayList(?f32), item: std.json.Value) !u32 {
+fn compileBranchEntry(c: *Compiler, wb: *sdk.WindowBuilder, thresholds: *std.ArrayList(?f32), item: std.json.Value, default_size: u32) !u32 {
     const bo = try common.expectObject(item);
     try common.checkKeys(bo, &.{ "lexical", "similarity", "vector", "size", "weight", "score_threshold" });
     const has_lex = bo.get("lexical") != null;
@@ -312,10 +312,10 @@ fn compileBranchEntry(c: *Compiler, wb: *sdk.WindowBuilder, thresholds: *std.Arr
         common.recordDiag("each branch must specify exactly one of 'lexical' or 'vector'", .{});
         return error.InvalidDsl;
     }
-    const bsize = try common.expectU32(bo.get("size") orelse {
-        common.recordDiagKey("size", "missing required key 'size' on retrieve branch", .{});
-        return error.InvalidDsl;
-    });
+    const bsize: u32 = if (bo.get("size")) |sv|
+        (if (sv == .null) default_size else try common.expectU32(sv))
+    else
+        default_size;
     const weight: f32 = if (bo.get("weight")) |wv| try common.expectF32(wv) else 1.0;
     const branch_th: ?f32 = if (bo.get("score_threshold")) |sv| (if (sv == .null) null else try common.expectF32(sv)) else null;
     if (bo.get("lexical")) |lv| {
@@ -390,8 +390,7 @@ fn compilePrefetchPipeline(
     stages: *std.ArrayList(search_retrieve_ext.RescoreStage),
     val: std.json.Value,
     parent_fuse: ?std.json.Value,
-    req_limit: u64,
-    req_offset: u32,
+    default_size: u32,
     depth: usize,
 ) anyerror!void {
     if (depth > search_retrieve_ext.max_rescore_stages) {
@@ -407,7 +406,7 @@ fn compilePrefetchPipeline(
         }
         var total_size: u64 = 0;
         for (arr) |item| {
-            const bsize = try compileBranchEntry(c, wb, thresholds, item);
+            const bsize = try compileBranchEntry(c, wb, thresholds, item, default_size);
             total_size += bsize;
         }
         if (parent_fuse) |fv| {
@@ -434,11 +433,10 @@ fn compilePrefetchPipeline(
             common.recordDiagKey("rescore", "prefetch stage requires 'rescore'", .{});
             return error.InvalidDsl;
         };
-        const need_window = std.math.add(u64, req_limit, req_offset) catch std.math.maxInt(u32);
         const stage_size: u32 = if (o.get("size")) |sv|
-            try common.expectU32(sv)
+            (if (sv == .null) default_size else try common.expectU32(sv))
         else
-            @intCast(@min(@max(need_window, 100), std.math.maxInt(u32)));
+            default_size;
         const pv = o.get("prefetch").?;
         {
             const ps = PathScope.push("prefetch");
@@ -448,7 +446,7 @@ fn compilePrefetchPipeline(
                 common.recordDiag("'fuse' on a prefetch stage is only valid when 'prefetch' is an array of branches", .{});
                 return error.InvalidDsl;
             }
-            try compilePrefetchPipeline(c, wb, thresholds, stages, pv, child_fuse, req_limit, req_offset, depth + 1);
+            try compilePrefetchPipeline(c, wb, thresholds, stages, pv, child_fuse, default_size, depth + 1);
         }
         const stage = try parseRescoreStage(c.sa, rv, stage_size);
         try stages.append(c.sa, stage);
@@ -464,18 +462,21 @@ fn compilePrefetchPipeline(
             return error.InvalidDsl;
         }
         var total_size: u64 = 0;
-        for (barr) |item| total_size += try compileBranchEntry(c, wb, thresholds, item);
+        for (barr) |item| total_size += try compileBranchEntry(c, wb, thresholds, item, default_size);
         if (o.get("fuse")) |fv| {
             try parseFuseValue(wb, fv);
         } else if (barr.len == 1) {
             wb.setPassthrough();
         }
-        const win_size: u32 = if (o.get("size")) |sv| try common.expectU32(sv) else @intCast(@min(@max(total_size, 1), std.math.maxInt(u32)));
+        const win_size: u32 = if (o.get("size")) |sv|
+            (if (sv == .null) @intCast(@min(@max(total_size, 1), std.math.maxInt(u32))) else try common.expectU32(sv))
+        else
+            @intCast(@min(@max(total_size, 1), std.math.maxInt(u32)));
         wb.setSize(win_size);
         return;
     }
     if (o.get("vector") != null or o.get("lexical") != null) {
-        const bsize = try compileBranchEntry(c, wb, thresholds, val);
+        const bsize = try compileBranchEntry(c, wb, thresholds, val, default_size);
         wb.setPassthrough();
         wb.setSize(bsize);
         return;
@@ -492,12 +493,15 @@ pub fn compileRetrieve(c: *Compiler, val: std.json.Value, req_limit: u64, req_of
         var wb = sdk.WindowBuilder.initInArena(c.sa);
         var thresholds: std.ArrayList(?f32) = .empty;
         var stages: std.ArrayList(search_retrieve_ext.RescoreStage) = .empty;
-        try compilePrefetchPipeline(c, &wb, &thresholds, &stages, val, null, req_limit, req_offset, 0);
-        if (o.get("rerank")) |rv| if (rv != .null) try compileRerank(c, &wb, rv);
         const mmr: ?search_retrieve_ext.MmrSpec = if (o.get("mmr")) |mv|
             (if (mv == .null) null else try parseMmrSpec(c.sa, mv))
         else
             null;
+        const need_window = std.math.add(u64, req_limit, req_offset) catch std.math.maxInt(u32);
+        const mmr_need: u64 = if (mmr) |m| m.candidates else 0;
+        const default_size: u32 = @intCast(@min(@max(@max(need_window, mmr_need), 100), std.math.maxInt(u32)));
+        try compilePrefetchPipeline(c, &wb, &thresholds, &stages, val, null, default_size, 0);
+        if (o.get("rerank")) |rv| if (rv != .null) try compileRerank(c, &wb, rv);
         return .{
             .mode = .{ .window = try wb.build() },
             .ext = .{
@@ -514,20 +518,6 @@ pub fn compileRetrieve(c: *Compiler, val: std.json.Value, req_limit: u64, req_of
         var wb = sdk.WindowBuilder.initInArena(c.sa);
         var thresholds: std.ArrayList(?f32) = .empty;
 
-        const barr = try common.expectArray(o.get("branches").?);
-        if (barr.len == 0) {
-            common.recordDiagKey("branches", "branches array must not be empty", .{});
-            return error.InvalidDsl;
-        }
-        for (barr) |item| {
-            _ = try compileBranchEntry(c, &wb, &thresholds, item);
-        }
-
-        if (o.get("fuse")) |fv| {
-            try parseFuseValue(&wb, fv);
-        } else if (barr.len == 1) {
-            wb.setPassthrough();
-        }
         const mmr: ?search_retrieve_ext.MmrSpec = if (o.get("mmr")) |mv|
             (if (mv == .null) null else try parseMmrSpec(c.sa, mv))
         else
@@ -536,6 +526,21 @@ pub fn compileRetrieve(c: *Compiler, val: std.json.Value, req_limit: u64, req_of
         const need_window = std.math.add(u64, req_limit, req_offset) catch std.math.maxInt(u32);
         const mmr_need: u64 = if (mmr) |m| m.candidates else 0;
         const win_size: u32 = size_opt orelse @intCast(@min(@max(@max(need_window, mmr_need), 100), std.math.maxInt(u32)));
+
+        const barr = try common.expectArray(o.get("branches").?);
+        if (barr.len == 0) {
+            common.recordDiagKey("branches", "branches array must not be empty", .{});
+            return error.InvalidDsl;
+        }
+        for (barr) |item| {
+            _ = try compileBranchEntry(c, &wb, &thresholds, item, win_size);
+        }
+
+        if (o.get("fuse")) |fv| {
+            try parseFuseValue(&wb, fv);
+        } else if (barr.len == 1) {
+            wb.setPassthrough();
+        }
         wb.setSize(win_size);
         if (o.get("rerank")) |rv| if (rv != .null) try compileRerank(c, &wb, rv);
 
@@ -548,7 +553,7 @@ pub fn compileRetrieve(c: *Compiler, val: std.json.Value, req_limit: u64, req_of
         };
     }
 
-    // Single vector retrieval (`exact` if no `nav`/`size`/`rerank`/`score_threshold`/`mmr`, else 1-branch `WindowPlan`).
+    // Single vector retrieval (`exact` if paginated without window controls, else 1-branch `WindowPlan`).
     if (o.get("vector")) |vv| {
         try common.checkKeys(o, &.{ "vector", "size", "rerank", "score_threshold", "mmr" });
         const spec = blk: {
@@ -573,7 +578,11 @@ pub fn compileRetrieve(c: *Compiler, val: std.json.Value, req_limit: u64, req_of
         // `WindowPlan` so HNSW / multi-dense HNSW / sparse WAND activate automatically while
         // preserving exact raw similarity scores. Reserve `.exact_vector` only when full-corpus
         // cursor paging (`page != null`) is requested without explicit window controls.
-        if (has_page and spec.nav == null and size_opt == null and rerank_opt == null and eff_th == null and mmr == null) {
+        if (has_page and spec.nav == null and size_opt == null and rerank_opt == null and mmr == null) {
+            if (eff_th != null) {
+                common.recordDiagKey("score_threshold", "paginated vector search with 'score_threshold' requires explicit 'size' (bounded candidate window) or top-level 'min_score' for full-corpus pagination", .{});
+                return error.InvalidDsl;
+            }
             return .{ .mode = .{ .exact_vector = spec.exact } };
         }
         const need_window = std.math.add(u64, req_limit, req_offset) catch std.math.maxInt(u32);
@@ -604,7 +613,10 @@ pub fn compileRetrieve(c: *Compiler, val: std.json.Value, req_limit: u64, req_of
         const eff_th: ?f32 = if (o.get("score_threshold")) |sv| (if (sv == .null) null else try common.expectF32(sv)) else null;
         const need_window = std.math.add(u64, req_limit, req_offset) catch std.math.maxInt(u32);
         const mmr_need: u64 = if (mmr) |m| m.candidates else 0;
-        const win_size: u32 = if (o.get("size")) |sv| try common.expectU32(sv) else @intCast(@min(@max(@max(need_window, mmr_need), 100), std.math.maxInt(u32)));
+        const win_size: u32 = if (o.get("size")) |sv|
+            (if (sv == .null) @intCast(@min(@max(@max(need_window, mmr_need), 100), std.math.maxInt(u32))) else try common.expectU32(sv))
+        else
+            @intCast(@min(@max(@max(need_window, mmr_need), 100), std.math.maxInt(u32)));
         const qplan = try pred_mod.compilePureQueryPlan(c.sa, lv, o.get("similarity"));
         try wb.addLexicalBranch(qplan, win_size, 1.0);
         wb.setPassthrough();

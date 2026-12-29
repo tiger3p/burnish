@@ -171,6 +171,7 @@ fn lowerRequestsForSchema(
     reqs: []const search_agg_tree.Request,
     zones: *agg_wire.ZoneCache,
     allow_missing_fields: bool,
+    validation_only: bool,
 ) anyerror!LoweredRequests {
     var core_list: std.ArrayList(core_model.Request) = .empty;
     const metas = try a.alloc(LoweredNodeMeta, reqs.len);
@@ -422,7 +423,12 @@ fn lowerRequestsForSchema(
             .filters => |fs| blk: {
                 const defs = try a.alloc(core_model.Filter, fs.len);
                 for (fs, defs) |f, *d| {
-                    const lq = try analyzed.lowerQuery(a, schema, f.query);
+                    var lq = try analyzed.lowerQuery(a, schema, f.query);
+                    if (validation_only) {
+                        var dummy_exps: std.ArrayList(logical.Query) = .empty;
+                        const prefs = try analyzed.collectPositionsPatterns(a, lq, &dummy_exps);
+                        if (prefs.len != 0) lq = try analyzed.rewritePositionsPatterns(a, schema, lq, prefs, &.{});
+                    }
                     const cq = try predicate.lowerWith(a, schema, lq, similarities);
                     d.* = .{ .name = f.name, .query = cq };
                 }
@@ -476,7 +482,7 @@ fn lowerRequestsForSchema(
         }
 
         const child_lowered: LoweredRequests = if (req.children.len != 0)
-            try lowerRequestsForSchema(a, schema, similarities, req.children, zones, allow_missing_fields)
+            try lowerRequestsForSchema(a, schema, similarities, req.children, zones, allow_missing_fields, validation_only)
         else
             .{};
         meta.children = child_lowered.metas;
@@ -835,7 +841,7 @@ pub const PartCollector = struct {
             .out_arena = out_arena,
         };
         errdefer self.deinit();
-        self.lowered = try lowerRequestsForSchema(self.plan_arena.allocator(), schema, similarities, agg_tree, &self.zones, allow_missing_fields);
+        self.lowered = try lowerRequestsForSchema(self.plan_arena.allocator(), schema, similarities, agg_tree, &self.zones, allow_missing_fields, false);
         return self;
     }
 
@@ -961,7 +967,7 @@ pub fn validateAggTreeForSchema(
     defer pa.deinit();
     var zones = agg_wire.ZoneCache.init(a, io);
     defer zones.deinit();
-    _ = try lowerRequestsForSchema(pa.allocator(), schema, similarities, agg_tree, &zones, false);
+    _ = try lowerRequestsForSchema(pa.allocator(), schema, similarities, agg_tree, &zones, false, true);
 }
 
 fn ensureFieldExistsAcrossSchemas(
@@ -1055,7 +1061,7 @@ pub fn validateAggTreeAcrossSchemas(
     var zones = agg_wire.ZoneCache.init(a, io);
     defer zones.deinit();
     for (schemas) |sch| {
-        _ = try lowerRequestsForSchema(pa.allocator(), sch, similarities, agg_tree, &zones, true);
+        _ = try lowerRequestsForSchema(pa.allocator(), sch, similarities, agg_tree, &zones, true, true);
     }
 }
 
@@ -1113,7 +1119,7 @@ pub fn executeShardAggTree(
     var zones = agg_wire.ZoneCache.init(a, io);
     defer zones.deinit();
 
-    const lowered_aggs = try lowerRequestsForSchema(pa, schema, request.similarities, request.agg_tree, &zones, request.allow_missing_fields);
+    const lowered_aggs = try lowerRequestsForSchema(pa, schema, request.similarities, request.agg_tree, &zones, request.allow_missing_fields, false);
 
     const has_mem_slots = request.membership_sets.len != 0;
     const lowered_logical = try analyzed.lowerQuery(pa, schema, request.query);
@@ -3509,6 +3515,61 @@ pub const KindExecInput = struct {
     term_queries: []const corpus_mod.TermQuery = &.{},
 };
 
+fn queryHasPositionsPattern(q: logical.Query) bool {
+    if (q != .plan) return false;
+    for (q.plan.nodes) |nd| {
+        if (nd == .positions) {
+            for (nd.positions.nodes) |pn| {
+                if (pn == .pattern) return true;
+            }
+        }
+    }
+    return false;
+}
+
+pub fn hasFilterPositionsPattern(reqs: []const search_agg_tree.Request) bool {
+    for (reqs) |r| {
+        if (r.kind == .filters) {
+            for (r.kind.filters) |f| {
+                if (queryHasPositionsPattern(f.query)) return true;
+            }
+        }
+        if (hasFilterPositionsPattern(r.children)) return true;
+    }
+    return false;
+}
+
+fn collectAndRewriteAggTreeFilters(
+    wa: A,
+    ksch: ?*const Schema,
+    reqs: []const search_agg_tree.Request,
+    exps: *std.ArrayList(logical.Query),
+    rewrites_opt: ?[]const @import("wimble_kernel").query.corpus.Rewrite,
+) anyerror![]const search_agg_tree.Request {
+    const out = try wa.dupe(search_agg_tree.Request, reqs);
+    for (out) |*r| {
+        if (r.kind == .filters) {
+            const fs = try wa.dupe(search_agg_tree.FilterSpec, r.kind.filters);
+            for (fs) |*f| {
+                var fq = if (ksch) |s| try analyzed.lowerQuery(wa, s, f.query) else f.query;
+                if (rewrites_opt) |rws| {
+                    var dummy: std.ArrayList(logical.Query) = .empty;
+                    const prefs = try analyzed.collectPositionsPatterns(wa, fq, &dummy);
+                    if (prefs.len != 0) fq = try analyzed.rewritePositionsPatterns(wa, ksch, fq, prefs, rws);
+                } else {
+                    _ = try analyzed.collectPositionsPatterns(wa, fq, exps);
+                }
+                f.query = fq;
+            }
+            r.kind = .{ .filters = fs };
+        }
+        if (r.children.len != 0) {
+            r.children = try collectAndRewriteAggTreeFilters(wa, ksch, r.children, exps, rewrites_opt);
+        }
+    }
+    return out;
+}
+
 pub fn executeAggTree(
     a: A,
     env: qt.ExecutionEnv,
@@ -3662,26 +3723,34 @@ pub fn executeAggTreeWithCache(
             pred_analytics;
 
         // Reuse pre-gathered Search `KindCorpusEvidence` whenever provided; otherwise
-        // gather only if lexical `top_hits` score or query expansions need it.
+        // gather only if lexical `top_hits` score, query expansions, or `aggs.filters`
+        // `positions.pattern` clauses need cluster-wide dictionary expansion.
         var k_terms: std.ArrayList(corpus_mod.TermQuery) = .empty;
         defer k_terms.deinit(a);
         var ev_owned: ?stats_mod.KindCorpusEvidence = null;
         defer if (ev_owned) |*ev| ev.deinit();
         var eff_ev: ?*const stats_mod.KindCorpusEvidence = ki.evidence;
         var eff_terms: []const corpus_mod.TermQuery = ki.term_queries;
+        var k_agg_tree = agg_tree;
 
-        if (eff_ev == null) {
+        const need_filter_pat = hasFilterPositionsPattern(agg_tree);
+        if (eff_ev == null or need_filter_pat) {
             var k_exps: std.ArrayList(logical.Query) = .empty;
             var k_pat_refs: []analyzed.PositionsPatternRef = &.{};
             {
                 var prep_sc = execution.Scope{ .cancelled = env.cancelled, .max_work = env.work_units, .local_only = true };
                 prep_sc.enterWithParent(null);
                 defer prep_sc.leave();
-                if (try corpus_mod.queryHasExpansion(a, k_query)) {
-                    try k_exps.append(wa, k_query);
+                if (eff_ev == null) {
+                    if (try corpus_mod.queryHasExpansion(a, k_query)) {
+                        try k_exps.append(wa, k_query);
+                    }
+                    k_pat_refs = try analyzed.collectPositionsPatterns(wa, k_query, &k_exps);
                 }
-                k_pat_refs = try analyzed.collectPositionsPatterns(wa, k_query, &k_exps);
-                if (aggTreeNeedsLexicalCorpus(agg_tree) or k_exps.items.len != 0) {
+                if (need_filter_pat) {
+                    k_agg_tree = try collectAndRewriteAggTreeFilters(wa, ksch, agg_tree, &k_exps, null);
+                }
+                if (eff_ev == null and (aggTreeNeedsLexicalCorpus(agg_tree) or k_exps.items.len != 0)) {
                     const agg_term_mode: corpus_mod.CollectMode = if (env.similarities.len != 0) .full else .collection;
                     k_terms = try corpus_mod.collectQueryTermNamesForMode(a, k_query, agg_term_mode);
                 }
@@ -3691,8 +3760,13 @@ pub fn executeAggTreeWithCache(
                 if (k_pat_refs.len != 0) {
                     k_query = try analyzed.rewritePositionsPatterns(wa, ksch, k_query, k_pat_refs, ev_owned.?.rewrites);
                 }
-                eff_ev = &ev_owned.?;
-                eff_terms = k_terms.items;
+                if (need_filter_pat) {
+                    k_agg_tree = try collectAndRewriteAggTreeFilters(wa, ksch, k_agg_tree, &k_exps, ev_owned.?.rewrites);
+                }
+                if (eff_ev == null) {
+                    eff_ev = &ev_owned.?;
+                    eff_terms = k_terms.items;
+                }
             }
         }
 
@@ -3729,7 +3803,7 @@ pub fn executeAggTreeWithCache(
                     qhash,
                     k_query,
                     k_analytics,
-                    agg_tree,
+                    k_agg_tree,
                     ki.allowed_keys,
                     ki.membership_sets,
                     ki.slot_table,
@@ -3772,7 +3846,7 @@ pub fn executeAggTreeWithCache(
             qhash,
             k_query,
             k_analytics,
-            agg_tree,
+            k_agg_tree,
             ki.allowed_keys,
             ki.membership_sets,
             ki.slot_table,

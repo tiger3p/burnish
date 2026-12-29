@@ -513,17 +513,6 @@ fn parseNestedPathFromObj(sa: A, o: std.json.ObjectMap) ![]const []const u8 {
     return common.splitDotPath(sa, try common.expectString(o.get("field").?));
 }
 
-fn splitWhitespaceTerms(sa: A, text: []const u8) ![]const []const u8 {
-    var out: std.ArrayList([]const u8) = .empty;
-    var it = std.mem.tokenizeAny(u8, text, " \t\r\n");
-    while (it.next()) |tok| try out.append(sa, try sa.dupe(u8, tok));
-    if (out.items.len == 0) {
-        common.recordDiag("nested text query requires at least one term", .{});
-        return error.InvalidDsl;
-    }
-    return out.items;
-}
-
 fn compileJsonNestedNode(sa: A, nodes: *std.ArrayList(JsonNode), val: std.json.Value, depth: usize) anyerror!u32 {
     if (depth > common.max_dsl_depth) {
         common.recordDiag("json_nested nesting exceeds maximum depth ({d})", .{common.max_dsl_depth});
@@ -567,23 +556,27 @@ fn compileJsonNestedNode(sa: A, nodes: *std.ArrayList(JsonNode), val: std.json.V
         const sub = try common.expectObject(body);
         try common.checkKeys(sub, &.{ "field", "path", "gt", "gte", "lt", "lte" });
         const path = try parseNestedPathFromObj(sa, sub);
-        if (sub.get("gt") != null and sub.get("gte") != null) return error.InvalidDsl;
-        if (sub.get("lt") != null and sub.get("lte") != null) return error.InvalidDsl;
+        const gt_v: ?std.json.Value = if (sub.get("gt")) |v| (if (v == .null) null else v) else null;
+        const gte_v: ?std.json.Value = if (sub.get("gte")) |v| (if (v == .null) null else v) else null;
+        const lt_v: ?std.json.Value = if (sub.get("lt")) |v| (if (v == .null) null else v) else null;
+        const lte_v: ?std.json.Value = if (sub.get("lte")) |v| (if (v == .null) null else v) else null;
+        if (gt_v != null and gte_v != null) return error.InvalidDsl;
+        if (lt_v != null and lte_v != null) return error.InvalidDsl;
         var min_v: ?JsonValue = null;
         var inc_min = true;
-        if (sub.get("gte")) |v| {
+        if (gte_v) |v| {
             min_v = try common.parseJsonValue(sa, v);
             inc_min = true;
-        } else if (sub.get("gt")) |v| {
+        } else if (gt_v) |v| {
             min_v = try common.parseJsonValue(sa, v);
             inc_min = false;
         }
         var max_v: ?JsonValue = null;
         var inc_max = true;
-        if (sub.get("lte")) |v| {
+        if (lte_v) |v| {
             max_v = try common.parseJsonValue(sa, v);
             inc_max = true;
-        } else if (sub.get("lt")) |v| {
+        } else if (lt_v) |v| {
             max_v = try common.parseJsonValue(sa, v);
             inc_max = false;
         }
@@ -609,17 +602,33 @@ fn compileJsonNestedNode(sa: A, nodes: *std.ArrayList(JsonNode), val: std.json.V
         try common.checkKeys(sub, &.{ "field", "path", "text", "operator" });
         const path = try parseNestedPathFromObj(sa, sub);
         const text = try common.expectString(sub.get("text") orelse return error.InvalidDsl);
+        if (std.mem.trim(u8, text, " \t\r\n").len == 0) {
+            common.recordDiagKey("text", "nested match query requires non-empty text", .{});
+            return error.InvalidDsl;
+        }
         const mode: JsonTextMode = if (sub.get("operator")) |ov| blk_m: {
             const op = try parseMatchOperator(ov);
             break :blk_m if (op == .and_op) .all else .any;
         } else .any;
-        break :blk .{ .text = .{ .path = path, .terms = try splitWhitespaceTerms(sa, text), .mode = mode } };
+        break :blk .{ .analyzed_text = .{
+            .path = path,
+            .text = try sa.dupe(u8, text),
+            .mode = switch (mode) {
+                .all => .all,
+                .any => .any,
+                .phrase => .phrase,
+            },
+        } };
     } else if (std.mem.eql(u8, tag, "match_phrase")) blk: {
         const sub = try common.expectObject(body);
         try common.checkKeys(sub, &.{ "field", "path", "text" });
         const path = try parseNestedPathFromObj(sa, sub);
         const text = try common.expectString(sub.get("text") orelse return error.InvalidDsl);
-        break :blk .{ .text = .{ .path = path, .terms = try splitWhitespaceTerms(sa, text), .mode = .phrase } };
+        if (std.mem.trim(u8, text, " \t\r\n").len == 0) {
+            common.recordDiagKey("text", "nested match_phrase query requires non-empty text", .{});
+            return error.InvalidDsl;
+        }
+        break :blk .{ .analyzed_text = .{ .path = path, .text = try sa.dupe(u8, text), .mode = .phrase } };
     } else if (std.mem.eql(u8, tag, "text")) blk: {
         const sub = try common.expectObject(body);
         try common.checkKeys(sub, &.{ "field", "path", "terms", "mode" });
@@ -997,9 +1006,13 @@ fn compileStageSpec(c: *Compiler, ro: std.json.ObjectMap, parent_stage: ?u32, al
     });
 
     var registered_alias: ?[]const u8 = null;
-    if (allow_alias) {
-        if (ro.get("as")) |av| {
-            if (av != .null) {
+    if (ro.get("as")) |av| {
+        if (av != .null) {
+            if (!c.allow_value_preds) {
+                common.recordDiagKey("as", "'as' aliases are not supported in by_query predicates", .{});
+                return error.InvalidDsl;
+            }
+            if (allow_alias) {
                 const ps = PathScope.push("as");
                 defer ps.pop();
                 const alias = try common.expectString(av);
@@ -1020,6 +1033,10 @@ fn compileStageSpec(c: *Compiler, ro: std.json.ObjectMap, parent_stage: ?u32, al
 
     if (ro.get("let")) |lv| {
         if (lv != .null) {
+            if (!c.allow_value_preds) {
+                common.recordDiagKey("let", "'let' bindings are not supported in by_query predicates", .{});
+                return error.InvalidDsl;
+            }
             const ps = PathScope.push("let");
             defer ps.pop();
             try expr_mod.registerLetDefs(&c.stages.items[stage_idx].values, lv);
@@ -1219,7 +1236,7 @@ pub fn compilePredicate(
         var has_cmp = false;
         if (expr_mod.isPureValuePredicate(val, &has_cmp, 0) and has_cmp) {
             switch (ctx) {
-                .root => try c.deferred_val_preds.append(c.sa, val),
+                .root => try c.deferred_val_preds.append(c.sa, .{ .origin = c.current_pred_origin, .val = val }),
                 .stage => |st| {
                     if (try expr_mod.compileValuePredicate(c, &c.stages.items[st.stage_idx].values, val, false, depth)) |pid| {
                         try c.stages.items[st.stage_idx].values.pred_roots.append(c.sa, pid);
@@ -1313,6 +1330,16 @@ fn compileMatchPredicate(c: *Compiler, dag: *QueryDag, tag: []const u8, body: st
         }));
         const op: search_query.MatchOperator = if (o.get("operator")) |ov| try parseMatchOperator(ov) else .or_op;
         const msm: ?u32 = if (o.get("minimum_should_match")) |mv| (if (mv == .null) null else try common.expectU32(mv)) else null;
+        if (msm) |m| {
+            if (op == .and_op) {
+                common.recordDiagKey("minimum_should_match", "'minimum_should_match' cannot be combined with 'operator': 'and'", .{});
+                return error.InvalidDsl;
+            }
+            if (m == 0) {
+                common.recordDiagKey("minimum_should_match", "'minimum_should_match' must be >= 1; omit it or use 'bool.should' with 'minimum_should_match': 0 for optional boosts", .{});
+                return error.InvalidDsl;
+            }
+        }
         const fuzz: u8 = if (o.get("fuzziness")) |fv| try common.expectU8(fv) else 0;
         const pfx: u32 = if (o.get("prefix_length")) |pv| try common.expectU32(pv) else 0;
         const syn: bool = if (o.get("synonyms")) |sv| try common.expectBool(sv) else true;
@@ -1364,6 +1391,16 @@ fn compileMatchPredicate(c: *Compiler, dag: *QueryDag, tag: []const u8, body: st
         const tie: f32 = if (o.get("tie_breaker")) |tv| try common.expectF32(tv) else 0.0;
         const op: search_query.MatchOperator = if (o.get("operator")) |ov| try parseMatchOperator(ov) else .or_op;
         const msm: ?u32 = if (o.get("minimum_should_match")) |mv| (if (mv == .null) null else try common.expectU32(mv)) else null;
+        if (msm) |m| {
+            if (op == .and_op) {
+                common.recordDiagKey("minimum_should_match", "'minimum_should_match' cannot be combined with 'operator': 'and'", .{});
+                return error.InvalidDsl;
+            }
+            if (m == 0) {
+                common.recordDiagKey("minimum_should_match", "'minimum_should_match' must be >= 1; omit it or use 'bool.should' with 'minimum_should_match': 0 for optional boosts", .{});
+                return error.InvalidDsl;
+            }
+        }
         const fuzz: u8 = if (o.get("fuzziness")) |fv| try common.expectU8(fv) else 0;
         const pfx: u32 = if (o.get("prefix_length")) |pv| try common.expectU32(pv) else 0;
         const syn: bool = if (o.get("synonyms")) |sv| try common.expectBool(sv) else true;
@@ -1471,34 +1508,81 @@ fn compileTermAndPatternPredicate(c: *Compiler, dag: *QueryDag, tag: []const u8,
             common.recordDiagKey("field", "missing required key 'field'", .{});
             return error.InvalidDsl;
         }));
-        if (o.get("gt") != null and o.get("gte") != null) {
+        const gt_v = if (o.get("gt")) |v| (if (v == .null) null else v) else null;
+        const gte_v = if (o.get("gte")) |v| (if (v == .null) null else v) else null;
+        const lt_v = if (o.get("lt")) |v| (if (v == .null) null else v) else null;
+        const lte_v = if (o.get("lte")) |v| (if (v == .null) null else v) else null;
+        if (gt_v != null and gte_v != null) {
             common.recordDiag("specify only one of 'gt' or 'gte'", .{});
             return error.InvalidDsl;
         }
-        if (o.get("lt") != null and o.get("lte") != null) {
+        if (lt_v != null and lte_v != null) {
             common.recordDiag("specify only one of 'lt' or 'lte'", .{});
             return error.InvalidDsl;
         }
+        // Multi-dimensional point box shorthand: `range` with array `gte`/`lte` bounds
+        // lowers directly to `.point_range`/`.i64_point_range`/`.u64_point_range`.
+        const any_array = (gt_v != null and gt_v.? == .array) or
+            (gte_v != null and gte_v.? == .array) or
+            (lt_v != null and lt_v.? == .array) or
+            (lte_v != null and lte_v.? == .array);
+        if (any_array) {
+            if (gt_v != null or lt_v != null) {
+                common.recordDiag("point range bounds only support inclusive 'gte' and 'lte' coordinate arrays", .{});
+                return error.InvalidDsl;
+            }
+            const lo_arr = gte_v orelse {
+                common.recordDiagKey("gte", "point range requires both 'gte' and 'lte' coordinate arrays", .{});
+                return error.InvalidDsl;
+            };
+            const hi_arr = lte_v orelse {
+                common.recordDiagKey("lte", "point range requires both 'gte' and 'lte' coordinate arrays", .{});
+                return error.InvalidDsl;
+            };
+            if (lo_arr != .array or hi_arr != .array) {
+                common.recordDiag("point range 'gte' and 'lte' must both be numeric arrays", .{});
+                return error.InvalidDsl;
+            }
+            const t_s = if (o.get("type")) |tv| (if (tv == .null) "f64" else try common.expectString(tv)) else "f64";
+            const id: u32 = if (std.mem.eql(u8, t_s, "f64") or std.mem.eql(u8, t_s, "point"))
+                try dag.emit(.{ .point_range = .{ .field = field, .min = try common.parseF64Slice(c.sa, lo_arr), .max = try common.parseF64Slice(c.sa, hi_arr) } })
+            else if (std.mem.eql(u8, t_s, "i64") or std.mem.eql(u8, t_s, "i64_point"))
+                try dag.emit(.{ .i64_point_range = .{ .field = field, .min = try common.parseI64Slice(c.sa, lo_arr), .max = try common.parseI64Slice(c.sa, hi_arr) } })
+            else if (std.mem.eql(u8, t_s, "u64") or std.mem.eql(u8, t_s, "u64_point"))
+                try dag.emit(.{ .u64_point_range = .{ .field = field, .min = try common.parseU64Slice(c.sa, lo_arr), .max = try common.parseU64Slice(c.sa, hi_arr) } })
+            else {
+                common.recordDiagKey("type", "invalid point range type '{s}'; expected f64, i64, or u64", .{t_s});
+                return error.InvalidDsl;
+            };
+            return try maybeWrapBoost(dag, id, o);
+        }
         var lower: ?search_query.RangeBound = null;
-        if (o.get("gte")) |v| {
+        if (gte_v) |v| {
             lower = .{ .value = try parseRangeValue(c.sa, v), .inclusive = true };
-        } else if (o.get("gt")) |v| {
+        } else if (gt_v) |v| {
             lower = .{ .value = try parseRangeValue(c.sa, v), .inclusive = false };
         }
         var upper: ?search_query.RangeBound = null;
-        if (o.get("lte")) |v| {
+        if (lte_v) |v| {
             upper = .{ .value = try parseRangeValue(c.sa, v), .inclusive = true };
-        } else if (o.get("lt")) |v| {
+        } else if (lt_v) |v| {
             upper = .{ .value = try parseRangeValue(c.sa, v), .inclusive = false };
         }
         if (lower == null and upper == null) {
             common.recordDiag("range requires at least one of gt, gte, lt, lte", .{});
             return error.InvalidDsl;
         }
-        const explicit_kind: ?search_values.Kind = if (o.get("type")) |tv|
-            (if (tv == .null) null else try common.parseValueKind(try common.expectString(tv)))
-        else
-            null;
+        const explicit_kind: ?search_values.Kind = if (o.get("type")) |tv| blk_ek: {
+            if (tv == .null) break :blk_ek null;
+            const k = try common.parseValueKind(try common.expectString(tv));
+            switch (k) {
+                .auto, .u64, .i64, .f64, .f32, .date, .boolean, .string, .ip => break :blk_ek k,
+                else => {
+                    common.recordDiagKey("type", "range 'type' must be a concrete field type (u64, i64, f64, f32, date, boolean, string, ip, or auto)", .{});
+                    return error.InvalidDsl;
+                },
+            }
+        } else null;
         const id = try dag.emit(.{ .range = .{
             .field = field,
             .lower = lower,
@@ -1734,7 +1818,7 @@ fn compileCompoundPredicate(
         const child = (try compilePredicate(c, dag, body, ctx, false, depth + 1)) orelse unreachable;
         const ma = try dag.emit(.match_all);
         return try dag.emit(.{ .boolean = .{
-            .must = try c.sa.dupe(u32, &.{ma}),
+            .filter = try c.sa.dupe(u32, &.{ma}),
             .must_not = try c.sa.dupe(u32, &.{child}),
         } });
     }
@@ -1813,7 +1897,7 @@ fn compileCompoundPredicate(
                         try not_map.put(c.sa, "not", item);
                         const not_val = std.json.Value{ .object = not_map };
                         switch (ctx) {
-                            .root => try c.deferred_val_preds.append(c.sa, not_val),
+                            .root => try c.deferred_val_preds.append(c.sa, .{ .origin = c.current_pred_origin, .val = not_val }),
                             .stage => |st| {
                                 if (try expr_mod.compileValuePredicate(c, &c.stages.items[st.stage_idx].values, not_val, false, depth + 1)) |pid| {
                                     try c.stages.items[st.stage_idx].values.pred_roots.append(c.sa, pid);

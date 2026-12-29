@@ -483,7 +483,7 @@ test "ZS-336 Phase 3 E2E: 3-node TLS distributed 100% Wimble Core AggTree (all 1
         try std.testing.expectEqualStrings(right_keys[3], eu_top[0].object.get("key").?.string);
         try std.testing.expectEqual(@as(i64, 600), eu_top[0].object.get("fields").?.object.get("amount").?.array.items[0].integer);
         // Verify 1-RTT `_source` hydration via `op = 9`!
-        const eu_src = eu_top[0].object.get("_source").?.object;
+        const eu_src = eu_top[0].object.get("source").?.object;
         try std.testing.expectEqualStrings("developer laptop", eu_src.get("fields").?.object.get("title").?.string);
 
         // Verify `kr`: split across Shard 921 (o0, o1) and Shard 922 (o4)!
@@ -494,7 +494,7 @@ test "ZS-336 Phase 3 E2E: 3-node TLS distributed 100% Wimble Core AggTree (all 1
         try std.testing.expectEqual(@as(i64, 2), kr_aggs.get("uniq_cust").?.object.get("value").?.integer);
         const kr_top = kr_aggs.get("top_order").?.object.get("hits").?.array.items;
         try std.testing.expectEqualStrings(right_keys[0], kr_top[0].object.get("key").?.string);
-        try std.testing.expectEqualStrings("workstation laptop", kr_top[0].object.get("_source").?.object.get("fields").?.object.get("title").?.string);
+        try std.testing.expectEqualStrings("workstation laptop", kr_top[0].object.get("source").?.object.get("fields").?.object.get("title").?.string);
 
         // `by_region_card` ordered by `cardinality` desc: us (3) > eu (2) > kr (2)
         const c_buckets = aggs.get("by_region_card").?.object.get("buckets").?.array.items;
@@ -1057,7 +1057,7 @@ test "ZS-336 Phase 3 E2E: 3-node TLS distributed 100% Wimble Core AggTree (all 1
         defer p_sf.deinit();
         const sf_hits = p_sf.value.object.get("aggs").?.object.get("filtered_top").?.object.get("hits").?.array.items;
         try std.testing.expectEqual(@as(usize, 2), sf_hits.len);
-        const sf0_src = sf_hits[0].object.get("_source").?.object;
+        const sf0_src = sf_hits[0].object.get("source").?.object;
         try std.testing.expect(sf0_src.get("references") == null);
         try std.testing.expect(sf0_src.get("fields").?.object.get("cost") == null);
         try std.testing.expect(sf0_src.get("fields").?.object.get("title") != null);
@@ -1129,13 +1129,13 @@ test "ZS-336 Phase 3 E2E: 3-node TLS distributed 100% Wimble Core AggTree (all 1
             defer p_comb.deinit();
             const outer_hits = p_comb.value.object.get("hits").?.array.items;
             try std.testing.expectEqual(@as(usize, 1), outer_hits.len);
-            const outer_fields = outer_hits[0].object.get("_source").?.object.get("fields").?.object;
+            const outer_fields = outer_hits[0].object.get("source").?.object.get("fields").?.object;
             try std.testing.expect(outer_fields.get("cost") != null);
             const comb_th_hits = p_comb.value.object.get("aggs").?.object.get("top_expensive").?.object.get("hits").?.array.items;
             try std.testing.expectEqual(@as(usize, 2), comb_th_hits.len);
             const th0 = comb_th_hits[0].object;
-            try std.testing.expect(th0.get("_source").?.object.get("fields").?.object.get("cost") == null);
-            try std.testing.expect(th0.get("_source").?.object.get("references") == null);
+            try std.testing.expect(th0.get("source").?.object.get("fields").?.object.get("cost") == null);
+            try std.testing.expect(th0.get("source").?.object.get("references") == null);
             try std.testing.expectEqual(@as(usize, 1), th0.get("fields").?.object.get("title").?.array.items.len);
         }
 
@@ -1169,13 +1169,13 @@ test "ZS-336 Phase 3 E2E: 3-node TLS distributed 100% Wimble Core AggTree (all 1
             defer p_rev.deinit();
             const rev_outer = p_rev.value.object.get("hits").?.array.items;
             try std.testing.expectEqual(@as(usize, 2), rev_outer.len);
-            const rev_o0 = rev_outer[0].object.get("_source").?.object;
+            const rev_o0 = rev_outer[0].object.get("source").?.object;
             try std.testing.expect(rev_o0.get("fields").?.object.get("cost") == null);
             try std.testing.expect(rev_o0.get("references") == null);
             try std.testing.expect(rev_o0.get("fields").?.object.get("title") != null);
             const rev_th = p_rev.value.object.get("aggs").?.object.get("full_top").?.object.get("hits").?.array.items;
             try std.testing.expectEqual(@as(usize, 2), rev_th.len);
-            try std.testing.expect(rev_th[0].object.get("_source").?.object.get("fields").?.object.get("cost") != null);
+            try std.testing.expect(rev_th[0].object.get("source").?.object.get("fields").?.object.get("cost") != null);
         }
     }
 

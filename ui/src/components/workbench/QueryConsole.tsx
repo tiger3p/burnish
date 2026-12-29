@@ -866,8 +866,8 @@ export const QueryConsole: React.FC<QueryConsoleProps> = ({
                         const hk = hitKeyString(hit);
                         const displayKey = hit.key ?? hit.key_hex ?? '(unknown)';
                         const isOpen = !!expandedExplain[hk];
-                        const srcRefs = (hit._source?.references && typeof hit._source.references === 'object'
-                          ? hit._source.references
+                        const srcRefs = (hit.source?.references && typeof hit.source.references === 'object'
+                          ? hit.source.references
                           : {}) as Record<string, Array<{ kind: string; key: string }>>;
                         const refEntries = Object.entries(srcRefs).filter(([, arr]) => Array.isArray(arr) && arr.length > 0);
                         const linkEntries = hit.links ? Object.entries(hit.links).filter(([, arr]) => Array.isArray(arr) && arr.length > 0) : [];
@@ -928,7 +928,7 @@ export const QueryConsole: React.FC<QueryConsoleProps> = ({
                                             #{ih.offset}
                                             {ih.row_index !== undefined ? ` (row ${ih.row_index})` : ''}
                                           </span>{' '}
-                                          {stringifyJsonLossless(ih._source ?? ih.sort ?? ih)}
+                                          {stringifyJsonLossless(ih.source ?? ih.sort ?? ih)}
                                         </div>
                                       ))}
                                     </div>
@@ -971,9 +971,9 @@ export const QueryConsole: React.FC<QueryConsoleProps> = ({
                               </div>
                             )}
 
-                            {hit._source && (
+                            {hit.source && (
                               <pre className="code-box" style={{ maxHeight: 185 }}>
-                                {formatSourceCompact(hit._source)}
+                                {formatSourceCompact(hit.source)}
                               </pre>
                             )}
 

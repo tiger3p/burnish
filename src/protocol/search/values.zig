@@ -300,6 +300,9 @@ pub const AggregateResult = struct {
     /// Optional HLL register sketch carried on internal shard partials for exact
     /// distributed coordinator merging; stripped on final external client output.
     hll_registers: []const u8 = &.{},
+    /// Aggregate kind so JSON serialization emits exact unified schema (`buckets: []`,
+    /// `value`, or stats) even when 0 documents match.
+    kind: ?AggregateKind = null,
 };
 /// The concrete declarations above are the complete schema. All enum/union tags
 /// have explicit numbers. Struct fields are encoded in declaration order; no

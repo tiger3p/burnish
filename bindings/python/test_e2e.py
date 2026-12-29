@@ -191,9 +191,9 @@ def main() -> int:
     got_auth = client.get_entity("author", "py-auth-1", {"mode": "fresh", "source": ["name"]})
     assert got_auth["found"] is True
     assert got_auth["entity"]["present"] is True
-    assert got_auth["_source"]["fields"] == {"name": "Grace"}
+    assert got_auth["source"]["fields"] == {"name": "Grace"}
     got_missing = client.get_entity("author", "py-does-not-exist", {"mode": "fresh"})
-    assert got_missing["found"] is False and "_source" not in got_missing
+    assert got_missing["found"] is False and "source" not in got_missing
 
     client.put("author", "py-temp-del", {"fields": {"name": "Temp", "rating": 1}})
     deleted = client.delete("author", "py-temp-del")
@@ -301,9 +301,9 @@ def main() -> int:
 
     ext_got = client.get_entity("art", "py-ext-1", {"mode": "fresh"})
     assert ext_got["found"] is True
-    assert ext_got["_source"]["fields"]["title"] == "pyextpatched"
-    assert "views" not in ext_got["_source"]["fields"]
-    assert not ext_got["_source"].get("references", {}).get("by_author")
+    assert ext_got["source"]["fields"]["title"] == "pyextpatched"
+    assert "views" not in ext_got["source"]["fields"]
+    assert not ext_got["source"].get("references", {}).get("by_author")
 
     ubq_req = client.build_update_by_query(
         {
@@ -324,7 +324,7 @@ def main() -> int:
     assert gbq_res["id"] == ubq_id and gbq_res["terminal"] is True
 
     ext_upd = client.get_entity("art", "py-ext-1", {"mode": "fresh"})
-    assert ext_upd["_source"]["fields"]["views"] == 888
+    assert ext_upd["source"]["fields"]["views"] == 888
 
     dbq_res = client.delete_by_query(
         {

@@ -28,6 +28,7 @@ pub const JsonNode = union(enum(u8)) {
     boolean: struct { musts: []const u32 = &.{}, shoulds: []const u32 = &.{}, must_nots: []const u32 = &.{}, minimum_should_match: ?u32 = null } = 2,
     nested: struct { path: []const []const u8, filter: u32 } = 3,
     text: struct { path: []const []const u8, terms: []const []const u8, mode: enum(u8) { all = 1, any = 2, phrase = 3 } = .all } = 4,
+    analyzed_text: struct { path: []const []const u8, text: []const u8, mode: enum(u8) { all = 1, any = 2, phrase = 3 } = .all } = 5,
 };
 pub const JsonNested = struct { field: []const u8, path: []const []const u8 = &.{}, nodes: []const JsonNode, root: u32 };
 pub fn validateNested(q: JsonNested) !void {

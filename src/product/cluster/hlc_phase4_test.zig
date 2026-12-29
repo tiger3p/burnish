@@ -519,7 +519,7 @@ test "ZS-337 Phase 4 E2E: 3-node TLS distributed inner_hits, nested agg, score_t
                 // Top 2 sorted by price desc: L0-C (price 420, offset 2), L0-D (price 260, offset 3)
                 try std.testing.expectEqual(@as(i64, 2), ihits[0].object.get("offset").?.integer);
                 try std.testing.expectEqual(@as(i64, 420), ihits[0].object.get("sort").?.array.items[0].integer);
-                const s0 = ihits[0].object.get("_source").?.object;
+                const s0 = ihits[0].object.get("source").?.object;
                 try std.testing.expectEqualStrings("L0-C", s0.get("sku").?.string);
                 try std.testing.expectApproxEqAbs(@as(f64, 420.0), jsonFloat(s0.get("price").?), 1e-6);
                 try std.testing.expect(s0.get("color") == null); // filtered out by source.includes!
@@ -1058,12 +1058,12 @@ test "ZS-337 Phase 4 E2E: 3-node TLS distributed inner_hits, nested agg, score_t
         const mih_hits = p_mih.value.object.get("hits").?.array.items;
         try std.testing.expect(mih_hits.len > 0);
         for (mih_hits) |h| {
-            try std.testing.expect(h.object.get("_source") == null);
+            try std.testing.expect(h.object.get("source") == null);
             const ih_obj = h.object.get("inner_hits").?.object;
             try std.testing.expect(ih_obj.get("reds").?.object.get("hits").?.array.items.len > 0);
             try std.testing.expect(ih_obj.get("priced").?.object.get("hits").?.array.items.len > 0);
-            try std.testing.expect(ih_obj.get("reds").?.object.get("hits").?.array.items[0].object.get("_source") != null);
-            try std.testing.expect(ih_obj.get("priced").?.object.get("hits").?.array.items[0].object.get("_source") != null);
+            try std.testing.expect(ih_obj.get("reds").?.object.get("hits").?.array.items[0].object.get("source") != null);
+            try std.testing.expect(ih_obj.get("priced").?.object.get("hits").?.array.items[0].object.get("source") != null);
         }
     }
 }
