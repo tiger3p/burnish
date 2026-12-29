@@ -70,21 +70,19 @@ When Alice is added to or removed from a group, you send **one** `PATCH /v1/enti
 
 ---
 
-## How Burnish differs from other engines
+## Scope & design focus
 
-Burnish is not trying to be a drop-in Elasticsearch clone. Here is where it fits honestly:
+Burnish focuses on serving live entity graphs where full-text search, vectors, and relational filtering need to stay consistent under concurrent updates:
 
-| Dimension | Burnish | Elasticsearch / OpenSearch | Qdrant | Vespa |
-| --- | --- | --- | --- | --- |
-| **Runtime & footprint** | Single native Zig binary, zero JVM | JVM cluster (heap + GC tuning) | Native Rust binary | Large Java/C++ distributed stack |
-| **Cross-shard dynamic relations** | Native N-hop `DenseReverse CSR` joins, `OR(BM25, rel)`, 1-RTT `include`, target delete/recreate reconnect | Denormalization or same-shard `join`/Parent-Child routing limits | Payload filtering only (no multi-hop joins) | Parent-child global docs / tensors |
-| **Consistency & snapshots** | Multi-Raft quorum + HLC snapshot isolation + global exact BM25 | Primary-backup replication, shard-local BM25 by default | Raft metadata + async shard replication | Content cluster eventual/bucket sync |
-| **Updates & column mutations** | Atomic numeric `PATCH inc` + Wimble COW `ValueImage` (0 re-tokenization / 0 HNSW rebuild) | Full document re-index on update | Payload updates + vector segments | Partial document updates |
-| **In-engine extensibility** | C ABI v1 reranker/query plugins + C ABI v1 multilingual tokenizer plugins | Painless / Java plugins | Scoring formulas / REST | Java/C++ searchers & ONNX models |
+- **Single native Zig binary**: No JVM runtime or GC tuning. Runs as one node for development or a Multi-Raft cluster for high availability.
+- **Cross-shard dynamic relations**: N-hop `DenseReverse CSR` joins, `OR(BM25, relation)`, relation score reductions, 1-RTT recursive `include`, and automatic target delete/recreate reconnection.
+- **Unified retrieval & updates**: Global exact BM25, dense HNSW (`FP32`/`scalar8`/`binary`), sparse WAND, hybrid RRF, atomic numeric `PATCH inc`, and Wimble COW `ValueImage` column-only `PATCH` (zero text re-tokenization and zero HNSW rebuild).
+- **In-engine extensibility**: C ABI v1 query/reranker plugins and C ABI v1 external multilingual tokenizer plugins.
 
-**When not to use Burnish**:
-- If your primary workload is log/metrics analytics and you want Kibana/Grafana/Beats compatibility out of the box, **Elasticsearch / OpenSearch / Quickwit** are far more mature choices.
-- If you want an in-process single-shard library with no server or Raft overhead, embed **[Wimble](https://github.com/tiger3p/wimble)** directly.
+What is deliberately out of scope:
+- Unbounded recursive graph traversal (`1..*` shortest-path / cycle / PageRank) — Burnish supports fixed-hop relational DAG joins.
+- Log/metrics ingestion pipelines and dashboarding stacks.
+- In-process single-shard embedding without a server — use [Wimble](https://github.com/tiger3p/wimble) directly.
 
 ---
 

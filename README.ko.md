@@ -70,21 +70,19 @@ Alice의 소속 그룹을 추가하거나 회수할 때는 `PATCH /v1/entities/u
 
 ---
 
-## 다른 분산 엔진들과 무엇이 다른가
+## 설계 초점과 범위
 
-Burnish는 Elasticsearch를 그대로 흉내 내는 복제품이 아닙니다. 각 엔진과의 차이를 정리하면 이렇습니다.
+Burnish는 전문 검색, 벡터, 동적 엔티티 관계가 쓰기와 동시에 일관되게 동작해야 하는 워크로드에 집중합니다.
 
-| 기준 | Burnish | Elasticsearch / OpenSearch | Qdrant | Vespa |
-| --- | --- | --- | --- | --- |
-| **런타임·메모리** | 단일 네이티브 Zig 바이너리, JVM 없음 | JVM 클러스터 (힙·GC 튜닝 필요) | 네이티브 Rust 바이너리 | 대규모 Java/C++ 분산 스택 |
-| **분산 동적 관계 조인** | 샤드 경계 넘는 N-홉 `DenseReverse CSR` 조인, `OR(BM25, rel)`, 1-RTT `include`, 타깃 삭제·재생성 재연결 | 비정규화 재색인 또는 동일 샤드 Parent-Child 라우팅 제약 | 페이로드 필터링 중심 (다중 홉 조인 없음) | 글로벌 부모 문서·텐서 기반 |
-| **일관성·스냅샷** | Multi-Raft 쿼럼 + HLC 스냅샷 격리 + 전역 정확한 BM25 | Primary-Backup 복제, 기본 샤드 로컬 BM25 | Raft 메타데이터 + 비동기 샤드 복제 | 콘텐츠 클러스터 버킷 동기화 |
-| **부분 갱신** | 원자적 숫자 `PATCH inc` + Wimble COW `ValueImage` (재토큰화 0 · HNSW 재구축 0) | 업데이트 시 문서 전체 재색인 | 페이로드 수정 + 벡터 세그먼트 | 부분 문서 업데이트 지원 |
-| **인-엔진 확장** | C ABI v1 리랭커/쿼리 플러그인 + C ABI v1 다국어 토크나이저 플러그인 | Painless / Java 플러그인 | 스코어 수식 / REST | Java/C++ 서처 · ONNX 모델 |
+- **단일 네이티브 Zig 바이너리**: JVM 런타임이나 GC 튜닝 없이 단일 노드로 바로 띄우거나 Multi-Raft 클러스터로 확장합니다.
+- **샤드 경계를 넘는 동적 관계**: N-홉 `DenseReverse CSR` 조인, `OR(BM25, relation)`, 관계 스코어 축약, 1-RTT 재귀 `include`, 타깃 삭제 후 재생성 자동 재연결을 지원합니다.
+- **통합 검색 및 경량 부분 갱신**: 전역 정확한 BM25, Dense HNSW(`FP32`/`scalar8`/`binary`), Sparse WAND, 하이브리드 RRF, 원자적 숫자 `PATCH inc`, 그리고 본문 재토큰화·HNSW 재구축 없는 Wimble COW `ValueImage` 컬럼 전용 `PATCH`를 제공합니다.
+- **인-엔진 확장성**: C ABI v1 리랭커/쿼리 플러그인과 C ABI v1 외부 다국어 토크나이저 플러그인을 지원합니다.
 
-**Burnish가 맞지 않는 경우**:
-- 주 목적이 로그·메트릭 수집이고 Kibana/Beats 생태계 호환이 중요하다면 **Elasticsearch / OpenSearch / Quickwit**이 훨씬 성숙합니다.
-- 서버나 Raft 없이 프로세스 내부에 단일 샤드 검색만 붙이고 싶다면 **[Wimble](https://github.com/tiger3p/wimble)**을 직접 임베드하는 게 맞습니다.
+의도적으로 다루지 않는 영역:
+- 가변 깊이 재귀 그래프 탐색(`1..*` 최단경로·사이클·PageRank) — 고정 홉 관계 DAG 조인만 다룹니다.
+- 로그·메트릭 수집 파이프라인 및 대시보드 스택.
+- 서버 없는 프로세스 내 단일 샤드 임베디드 검색 — 이 용도는 [Wimble](https://github.com/tiger3p/wimble)을 바로 쓰시면 됩니다.
 
 ---
 
