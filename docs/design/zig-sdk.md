@@ -2,11 +2,11 @@
 
 문서 ID: `DESIGN-ZIG-SDK` · 층위: 구현 설계
 
-소유 범위: linked SDK의 타입·입력/결과 소유권·비동기 실행·취소·연결/route cache·배포. 선행 정의는 [외부 계약](../contracts/client.md), [프로토콜](client-protocol.md), [자원 정책](../policies/client-flow.md)이다. Core의 공개 API와 역할은 [Core 계약](../core/contract.md)이 소유한다.
+소유 범위: linked SDK의 타입·입력/결과 소유권·비동기 실행·취소·연결/route cache·배포. 선행 정의는 [외부 계약](../contracts/client.md), [프로토콜](client-protocol.md)이다. 단일 샤드 코어의 공개 API와 역할은 [`tiger3p/wimble`](https://github.com/tiger3p/wimble) 저장소가 소유한다.
 
 ## 1. 패키지와 실행 책임
 
-`wimble`은 순수 Zig embedded module이며 `burnish_client`는 protocol/net/runtime/sdk만 링크하는 별도 build module이다. `src/client.zig`가 Client·Options·Request·Result·Ticket·Observer·Completion과 순수 protocol을 export한다. SDK는 `src/core/`, `src/product/` owner·journal·replica를 import하지 않는다. 외부 DTO의 같은 이름을 공유해도 내부 Authority 상태와 타입을 alias하지 않는다.
+`wimble`은 별도 저장소([`tiger3p/wimble`](https://github.com/tiger3p/wimble))의 순수 Zig embedded module이며 `burnish_client`는 protocol/net/runtime/sdk만 링크하는 별도 build module이다. `src/client.zig`가 Client·Options·Request·Result·Ticket·Observer·Completion과 순수 protocol을 export한다. SDK는 `wimble`, `src/product/` owner·journal·replica를 import하지 않는다. 외부 DTO의 같은 이름을 공유해도 내부 Authority 상태와 타입을 alias하지 않는다.
 
 Client는 앱에 한 번 만들어 재사용한다. 기본 실행은 SDK 전용 network driver 한 실행 주체와 thread-safe bounded submission inbox다. 이는 연결마다 thread/요청마다 thread를 만드는 모델이 아니다. 앱이 thread를 직접 운용하려면 같은 `Driver.run`을 자기 thread에서 실행하며 내부/외부 driver를 동시에 실행하지 않는다. nonblocking readiness와 깨움 사건으로 진행하고 CPU spin·sleep polling이 없다. socket write/read·TLS·wire stream은 driver가 직렬 소유한다. Client가 소유한 call map·route cache·pool 메타데이터는 짧은 상태 잠금으로 제출·완료를 조율하며, 그 잠금을 잡은 채 DNS·원격 완료·사용자 callback을 기다리지 않는다.
 
@@ -75,7 +75,7 @@ Begin/Append/Seal/Cancel의 관측 유실은 OutcomeUnknown이다. 앱은 Ingest
 | Ingest | durable IngestId/schema·page ordinal/digest chain. append의 전송 종료와 page receipt/activation/검색 완료 구분 |
 | Route cache | 인증 서버 projection만 cache, source hint로 사용. 검색 shard planner나 authority 발급을 포함하지 않음 |
 
-`Search.page = .{ .lifetime_ns = ... }`는 페이지 생성을 요청하며 양수 limit와 유한 보존 시간을 명시한다. `Result.value().search.page`는 opaque cursor와 현재 sequence를 제공한다. `Request.nextPage(environment, .{ .cursor, .sequence, .size })`는 다음 sequence를 요청하고, 응답 유실 시 같은 sequence·size로 재관측한다. `Request.closePage(environment, cursor)`의 성공 결과는 `page_closed`다. cursor bytes는 Result 수명에 속하며 Request 생성이 입력을 복사한다. page가 열린 Client의 검색 서버 주소로 호출하고 재접속할 수 있다. 보존 시간·입장 한도는 [자원 정책](../policies/resources.md)의 기준을 따른다.
+`Search.page = .{ .lifetime_ns = ... }`는 페이지 생성을 요청하며 양수 limit와 유한 보존 시간을 명시한다. `Result.value().search.page`는 opaque cursor와 현재 sequence를 제공한다. `Request.nextPage(environment, .{ .cursor, .sequence, .size })`는 다음 sequence를 요청하고, 응답 유실 시 같은 sequence·size로 재관측한다. `Request.closePage(environment, cursor)`의 성공 결과는 `page_closed`다. cursor bytes는 Result 수명에 속하며 Request 생성이 입력을 복사한다. page가 열린 Client의 검색 서버 주소로 호출하고 재접속할 수 있다. 보존 시간·입장 한도는 서버 자원 한도 정책을 따른다.
 
 ResultLease는 immutable typed 결과와 참조 계정이며 `release()`로 반환한다. 작은 terminal scalar도 body와 같은 명시 수명 규칙을 가진다. `clone(application_environment)`는 앱이 자기 예산으로 보존할 때만 복사한다. SDK 수신 arena 전체를 결과 하나에 붙여 다른 Call의 메모리를 묶지 않는다. call-local arena도 마지막 result/worker borrow가 끝나기 전에 reset하지 않는다.
 

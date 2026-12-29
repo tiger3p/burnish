@@ -1,7 +1,7 @@
 # Burnish BMO-ko External Tokenizer Plugin
 
 Dynamic tokenizer plugin (`WIMBLE_TOKENIZER_PLUGIN_ABI_VERSION = 1`) wrapping [`tiger3p/bmo-ko`](https://github.com/tiger3p/bmo-ko) (`v0.1.8`) for Burnish.
-Built strictly outside `src/core/` so Wimble remains 100% pure Zig with zero C dependencies.
+Built outside the `wimble` kernel so Wimble remains 100% pure Zig with zero C dependencies.
 
 ## Exposed Tokenizer IDs
 

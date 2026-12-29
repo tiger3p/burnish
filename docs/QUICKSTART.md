@@ -2,7 +2,7 @@
 
 External developer guide to launch Burnish in one command, run the live 3-hop ACL + Hybrid RAG demo (zero chunk re-indexing), attach AI agents via `burnish-mcp`, explore the built-in Admin Console / Playground UI, call HTTP/JSON and Python SDKs, and reproduce the Elasticsearch comparison benchmark.
 
-> Internal architecture and protocol specifications live separately in [docs/SYSTEM.md](SYSTEM.md) and [docs/product/requirements.md](product/requirements.md).
+> Internal architecture and protocol specifications live separately in [ARCHITECTURE.md](../ARCHITECTURE.md) and [docs/product/requirements.md](product/requirements.md).
 
 ## 0. One-Touch Deployment (Docker · Compose · Bare-Metal 3-Node · Kubernetes)
 
@@ -313,6 +313,6 @@ with Client(
 ## 5. Benchmarks & Verified Evidence
 
 Verified Elasticsearch 9.5.6 vs Burnish comparison numbers, methodology, and lessons live in:
-- [docs/evidence/performance-lessons.md](evidence/performance-lessons.md) — Fair `2.00 GiB` Wikipedia ingest, warm restart, and distributed join comparisons
-- [docs/evidence/es-native-join-results.json](evidence/es-native-join-results.json) — 100k-entity multi-hop join latency dataset
+- [docs/benchmarks.md](benchmarks.md) ([한국어](benchmarks.ko.md)) - Full-text, relational join, Multi-Raft, vector, and aggregation benchmark measurements and current limits
+- [tools/performance/README.md](../tools/performance/README.md) - Benchmark harnesses and local reproduction scripts
 - [tools/wiki/README.md](../tools/wiki/README.md) & [tools/performance/README.md](../tools/performance/README.md) — local Wikipedia fixture preparation and benchmark runners

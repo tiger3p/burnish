@@ -2,9 +2,9 @@
 
 문서 ID: `DESIGN-CLIENT-PROTOCOL` · 층위: 구현 설계
 
-소유 범위: 외부 frame·method·값 encoding·협상·TLS·typed 서버 접점. 선행 정의는 [클라이언트 계약](../contracts/client.md)과 [클라이언트 자원 정책](../policies/client-flow.md)이다. 내구 identity와 journal/source bytes는 [내부 프로토콜](protocol.md)이 소유한다. 아래는 구현할 공개 경계이며 현재 실행 명령의 제공 범위는 [실행 안내](../RUN.md)가 설명한다.
+소유 범위: 외부 frame·method·값 encoding·협상·TLS·typed 서버 접점. 선행 정의는 [클라이언트 계약](../contracts/client.md)이다. 아래는 공개 경계이며 현재 실행 명령의 제공 범위는 [실행 안내](../RUN.md)가 설명한다.
 
-현재 frame major는 2이며 이 형식 하나만 지원한다. 다른 major는 body 처리 전에 거절한다. Append 입력은 handle·page·first·불변 mutation 목록이고, 이전 page digest는 공개 입력에 포함하지 않는다. 내부 canonical page chain은 서버가 계속 검사한다. Progress는 append_slots를 u32로 전달한다. 각 메시지의 내구·순서 의미는 [집합 적재 계약](../contracts/ingestion.md)이 소유한다.
+현재 frame major는 2이며 이 형식 하나만 지원한다. 다른 major는 body 처리 전에 거절한다. Append 입력은 handle·page·first·불변 mutation 목록이고, 이전 page digest는 공개 입력에 포함하지 않는다. 내부 canonical page chain은 서버가 계속 검사한다. Progress는 append_slots를 u32로 전달한다. 각 메시지의 내구·순서 의미는 서버 적재 세션 구현(`src/product/ingest/`)이 소유한다.
 
 ## 1. 선택과 범위
 
@@ -12,7 +12,7 @@
 
 외부 전용 listener의 persistent TCP 위에 TLS와 multiplexed frame을 사용한다. frame은 요청별 식별자를 가지며 결과는 요청 간 순서와 무관하게 반환한다. TCP의 패킷 순서·유실에 따른 연결 단위 head-of-line은 남는다. 큰 적재와 짧은 검색은 같은 예산을 분배한 별도 연결을 사용할 수 있다.
 
-운영 protocol은 아래 하나다. QUIC·gRPC·HTTP/2 engine·protobuf runtime·범용 actor runtime을 제품 의존성으로 도입하지 않는다. 이유와 대안은 [코드 연구](../evidence/client-protocol-code-audit.md)가 소유한다. HTTP/JSON wrapper가 같은 binary frame 안에 들어가는 구현은 이 설계를 충족하지 않는다.
+운영 protocol은 아래 하나다. QUIC·gRPC·HTTP/2 engine·protobuf runtime·범용 actor runtime을 제품 의존성으로 도입하지 않는다. HTTP/JSON wrapper가 같은 binary frame 안에 들어가는 구현은 이 설계를 충족하지 않는다.
 
 외부와 내부 peer는 별도 protocol magic·method namespace·인증·listener를 가진다. 외부 frame을 내부 `BRWIRE02`로 중계하지 않는다. 내부 frame의 header/body hash와 peer MAC을 외부 TLS frame에 중복 추가하지 않는다. source 효과/WAL의 무결성 digest는 그대로 유지한다.
 
@@ -74,7 +74,7 @@ permit의 Blob 내용은 `ordinal:u64, input_bytes:u64, response_bytes:u64`의 2
 
 FinishInput과 InputClosed는 payload가 없다. 완결 원자 입력은 선언한 bytes를 모두 받은 뒤 FinishInput으로 끝난다. Cancel은 관측 종료 요청이며 wire 상태를 회수하지 않는다. 서버가 일찍 End를 보내더라도 이미 허용해 송신 중인 입력 prefix를 수신·배출하고, FinishInput 또는 InputClosed 경계까지 유지한다. End와 입력 경계가 모두 끝나고 실제 송신·decode·업무 borrow가 해제돼야 descriptor를 재사용한다. StreamId 자체는 재사용하지 않는다.
 
-선택적 `observation` capability는 bit 17이다. OpenCall의 field 7은 협상된 경우에만 보내는 관측 context이며 encoding·소유권은 [계측 설계](observation.md#자료형과-전달)를 따른다. 이 값은 업무 입력 digest·retry identity·authorization에 포함하지 않는다. malformed context는 해당 Open의 encoding 오류이고, 유효하지만 node가 추적하지 않는 context는 업무 실행을 바꾸지 않는다. 제어 frame 최대 크기·예약에는 실제 context bytes를 포함한다.
+선택적 `observation` capability는 bit 17이다. OpenCall의 field 7은 협상된 경우에만 보내는 관측 context이며 encoding·소유권은 관측 헤더 규격을 따른다. 이 값은 업무 입력 digest·retry identity·authorization에 포함하지 않는다. malformed context는 해당 Open의 encoding 오류이고, 유효하지만 node가 추적하지 않는 context는 업무 실행을 바꾸지 않는다. 제어 frame 최대 크기·예약에는 실제 context bytes를 포함한다.
 
 ## 4. Method와 typed 입력
 
@@ -96,7 +96,7 @@ OpenCall의 공통 필드는 `method:u16, remaining_deadline_ns:u64, request_ide
 | BeginMembership | 15 | domain·TaskId·최종 voter/learner 집합 → 내구 구성 작업 영수증 | 제어 계약 |
 | GetMembership | 16 | domain·TaskId·완료 대기 여부 → 등록/완료 journal 위치 | 제어 계약 |
 
-Search의 tree는 [QueryPlan](query-execution.md#1-계획과-책임)의 `corpus, root_predicate, relation_stages, value_slots, expressions, order, aggregates, retrieval`을 외부 논리 이름/값으로 전달한다. 내부 pointer·Core DocId·prepared plan·replica/view grant를 입력받지 않는다. 후속 검색 기능은 같은 Search method의 capability와 typed variant를 확장한다. 각 variant를 실제 구현할 때 해당 tag·필수 field·출력 타입을 함께 등록하고 미구현 capability를 광고하지 않는다. 일반 홉은 stage 배열이며 고정 1/2/3 분기로 encoding하지 않는다.
+Search의 tree는 `QueryPlan`의 `corpus, root_predicate, relation_stages, value_slots, expressions, order, aggregates, retrieval`을 외부 논리 이름/값으로 전달한다. 내부 pointer·Core DocId·prepared plan·replica/view grant를 입력받지 않는다. 후속 검색 기능은 같은 Search method의 capability와 typed variant를 확장한다. 각 variant를 실제 구현할 때 해당 tag·필수 field·출력 타입을 함께 등록하고 미구현 capability를 광고하지 않는다. 일반 홉은 stage 배열이며 고정 1/2/3 분기로 encoding하지 않는다.
 
 Search 입력은 `corpus:kinds list, root_predicate:match_all(1)|term(2,field,value)|plan(3,node_count:u32,root:u32,nodes), mode:nrt(1)|fresh(2)|at_least(3,WriteVersion), limit:u64, analytics:ValuePlan, vector:optional ExactVector`다. kinds 생략은 허용된 전체 종류, limit은 필수·0이면 count 전용이다. term은 정확한 색인 term bytes다. 분석 query의 별도 variant를 term으로 조용히 낮추지 않는다. 완결 성공 결과는 ViewId·WriteVersion cut·u64 count·kind/key/score hit 목록이며 기존 canonical tie를 유지한다. 후속 typed projection·정렬/집계·page 필드는 검색 명세의 타입과 동일하게 확장한다.
 
@@ -178,7 +178,7 @@ kind와 item 목록은 비어 있을 수 없다. 각 mutation Blob은 Mutate의 
 
 Get 결과 item은 `ordinal:u64, status:u8, digest?:[32]u8, version?:u64, result:Blob`이다. status는 pending=0/applied=1/rejected=2/cancelled=3/failed=4다. applied result는 `1:u8, incarnation[32], revision[32]`, rejected는 `0:u8, rejection:u8`로 표현하며 rejection은 Mutate와 같다. 나머지 상태의 result는 비어 있다. 검색 version과 개별 CAS revision을 구별한다. next는 반환된 ordinal 다음 위치다. pending 결과를 다시 보려는 호출은 그 ordinal부터 재관측한다.
 
-Get의 선택적 대기와 실패·취소·완료 의미는 [적재 계약](../contracts/ingestion.md)이 소유한다. 쓰기형 ingest Call이 접수된 뒤 연결이 끊기면 SDK는 OutcomeUnknown을 보존한다. 동일 id/page/digest로 재관측하거나 Begin/Get으로 durable 진행을 읽는다. 연결을 닫았다는 사실로 CancelIngest를 합성하지 않는다.
+Get의 선택적 대기와 실패·취소·완료 의미는 서버 적재 세션 규약을 따른다. 쓰기형 ingest Call이 접수된 뒤 연결이 끊기면 SDK는 OutcomeUnknown을 보존한다. 동일 id/page/digest로 재관측하거나 Begin/Get으로 durable 진행을 읽는다. 연결을 닫았다는 사실로 CancelIngest를 합성하지 않는다.
 
 ### GetRoutes의 권한 투영
 
@@ -190,7 +190,7 @@ Get의 선택적 대기와 실패·취소·완료 의미는 [적재 계약](../c
 
 SDK DTO와 server input model은 wire에서 독립적이며 둘 다 아래 좁은 codec를 소비한다. 내부 제품 record codec의 checked Reader/Writer 원리를 쓰고 외부용 Value를 별도 둔다. Zig enum ordinal·usize·포인터·anyerror 번호·Core 내부 union을 직렬화하지 않는다.
 
-`Blob = length:u32 + bytes`, `List = count:u32 + elements`, optional은 0/1 tag 뒤 값이다. map은 UTF-8 key의 정렬 목록이며 중복은 거절한다. EntityKey는 kind Blob·key Blob이다. 현재 identity 토큰의 원래 정규 bytes를 유지하며 hex로 왕복 변환하지 않는다. body Value tag는 null=0, false=1, true=2, string=3, decimal=4, array=5, object=6, binary=7, packed_numbers=8이다. decimal은 sign:u8·coefficient ASCII Blob·exponent ASCII Blob이며 정규화 규칙은 [원본 digest](protocol.md#공개-변경-입력의-원본-digest)와 같다. binary는 raw bytes다. typed query 결과의 정수/부동/벡터 값은 선언한 타입 tag·고정 폭 little-endian 값/목록으로 반환한다. signed zero·넓은 정수·missing/null을 구별하고 NaN/무한의 허용 여부는 필드/검색 타입 계약을 따른다.
+`Blob = length:u32 + bytes`, `List = count:u32 + elements`, optional은 0/1 tag 뒤 값이다. map은 UTF-8 key의 정렬 목록이며 중복은 거절한다. EntityKey는 kind Blob·key Blob이다. 현재 identity 토큰의 원래 정규 bytes를 유지하며 hex로 왕복 변환하지 않는다. body Value tag는 null=0, false=1, true=2, string=3, decimal=4, array=5, object=6, binary=7, packed_numbers=8이다. decimal은 sign:u8·coefficient ASCII Blob·exponent ASCII Blob이며 정규화 규칙은 원본 digest 규약과 같다. binary는 raw bytes다. typed query 결과의 정수/부동/벡터 값은 선언한 타입 tag·고정 폭 little-endian 값/목록으로 반환한다. signed zero·넓은 정수·missing/null을 구별하고 NaN/무한의 허용 여부는 필드/검색 타입 계약을 따른다.
 
 body의 원본 의미는 기존 fields/references/clear/reference_edits와 같다. decimal/array/object는 lossless token tree로 직접 해석하며 중간 JSON 문자열을 만들지 않는다. binary Value는 표준 Base64 문자열의 전송 축약이며 새로운 논리 값 타입이 아니다. 원본 digest와 schema 해석 모두 그 문자열과 같은 값으로 처리한다. binary 필드는 직접 bytes를 소비할 수 있고 다른 문자열 필드는 필요한 경우 그 Base64 문자열을 소비한다. Base64 전체 임시 문자열은 digest에 필요 없다. digest 규칙과 저장된 RequestKey/결과는 바꾸지 않는다. SDK의 정수 생성자는 정확한 십진 값을, float convenience 생성자는 그 타입의 **shortest round-trip 십진 표현**을 Decimal로 고정한다. 정확한 원래 십진 값이 필요하면 Decimal 생성자를 사용한다. 입력 IEEE 값을 서버에서 다시 임의 decimal로 바꾸지 않는다. 벡터 입력도 동일 숫자 값 의미로 전달하고 분석/저장 타입 변환은 source schema owner가 수행한다.
 
@@ -252,7 +252,7 @@ CandidateWindow의 `rerank`는 이름·버전·불변 context·feature 목록·k
 
 `schema` capability는 관리 서비스가 설치된 서버만 광고한다. 인증 credential의 `management=true`와 도메인 전체 권한(`kinds=null`)을 함께 요구한다. 기본 credential에는 관리 권한이 없다. 일반 변경 권한으로 schema를 변경할 수 없다.
 
-입력은 domain 16 bytes, TaskId 16 bytes이며 BeginSchema에는 길이 있는 완결 `BRSCHEMA` 변환 artifact, GetSchema에는 `wait_terminal:u8`을 추가한다. artifact는 old/new descriptor와 필드·reference 대응, 명시적 삭제·missing/default 규칙을 담는다. 서버가 provider·필드·기대 schema·준비 자원을 검증한다. 원격 worker의 prepared receipt·내부 pointer·파일 경로는 관리 입력으로 받지 않는다. artifact codec의 의미는 [전환 정의](control-transitions.md#변환-정의와-준비-저장소)가 소유한다.
+입력은 domain 16 bytes, TaskId 16 bytes이며 BeginSchema에는 길이 있는 완결 `BRSCHEMA` 변환 artifact, GetSchema에는 `wait_terminal:u8`을 추가한다. artifact는 old/new descriptor와 필드·reference 대응, 명시적 삭제·missing/default 규칙을 담는다. 서버가 provider·필드·기대 schema·준비 자원을 검증한다. 원격 worker의 prepared receipt·내부 pointer·파일 경로는 관리 입력으로 받지 않는다. artifact codec의 의미는 스키마 전환 정의(`src/protocol/`)가 소유한다.
 
 결과는 TaskId, decision:u8, epoch:u64, phase:u8, C, optional H, optional W 순서다. 각 cut은 journal index:u64와 visible:u64이며 optional cut 앞에 존재 여부:u8을 둔다. decision은 accepted=0/stale=1/occupied=2/collision=3/inactive=4/retired=5/no_baseline=6/too_large=7/incomplete=8, phase는 preparing=0/closed=1/aborted=2/activated=3/checkpointed=4다. 복구 정책이 있는 배포는 기동 시 canonical 기준점을 자동 준비한다. 그 사이 BeginSchema는 기준점 등록 통지를 기다리며 task를 먼저 생성하지 않는다. `no_baseline`은 기준점과 준비할 복구 정책이 없어 task를 생성하지 않았다는 결과다. 영수증은 ResultChunk와 End(Observed, ok)로 반환한다.
 
@@ -272,7 +272,7 @@ CandidateWindow의 `rerank`는 이름·버전·불변 context·feature 목록·k
 - `merge = 3`: `left_scope:u64`, `right_scope:u64`, `target_scope:u64`·오름차순 `target_nodes`(세 scope는 상호 상이하며 동일 kind의 인접 범위여야 함).
 기대 fingerprint 생략은 서버의 선형화된 관측 시점을 기준으로 한다. 명시한 기대 fingerprint가 현재 topology와 다르면 placement 검증에 앞서 `.stale`을 반환한다. 동일 TaskId 재제출은 최초 요청 다이제스트와 대조한다.
 
-Get은 wait_terminal:u8, Cancel은 0인 대기 flag를 담는다. 응답은 TaskId·decision:u8·phase:u8·started/activated/completed:u64다. decision은 accepted=0/occupied=1/collision=2/inactive=3/stale=4/invalid_target=5/incomplete=6/retired=7이며 phase는 preparing=0/finishing=1/completed=2/cancelled=3이다. 같은 배치 요청은 세 위치가 같을 수 있다. 변경된 배치는 목표 coverage의 공개, 배치 채택, 최종 공개를 구분한다. 연결 종료는 내구 작업을 취소하지 않는다. 취소 가능 경계와 전환 의미는 [배치 전이](control-transitions.md#배치-작업의-원자-전이)가 소유한다.
+Get은 wait_terminal:u8, Cancel은 0인 대기 flag를 담는다. 응답은 TaskId·decision:u8·phase:u8·started/activated/completed:u64다. decision은 accepted=0/occupied=1/collision=2/inactive=3/stale=4/invalid_target=5/incomplete=6/retired=7이며 phase는 preparing=0/finishing=1/completed=2/cancelled=3이다. 같은 배치 요청은 세 위치가 같을 수 있다. 변경된 배치는 목표 coverage의 공개, 배치 채택, 최종 공개를 구분한다. 연결 종료는 내구 작업을 취소하지 않는다. 취소 가능 경계와 전환 의미는 배치 전이 규약(`src/product/cluster/`)이 소유한다.
 
 ### Source 담당 변경 메시지
 

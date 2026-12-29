@@ -19,11 +19,11 @@ Elasticsearch · Qdrant · Redpanda · CockroachDB · ClickHouse의 공통 운�
 [burnish (Zig, Multi-Raft 제품 계층)]            ← Meta-Raft 정본(컬렉션·배치·IAM·Jobs) + 최종 RBAC/감사
    │
    ▼
-[src/core/ (Wimble 100% 순수 Zig 검색 커널)]      ← 무수정·C 의존 0 불변 경계
+[tiger3p/wimble (100% 순수 Zig 검색 커널)]         ← 외부 패키지·C 의존 0 불변 경계
 ```
 
 ### 불변 경계
-1. **`src/core/` 무오염**: 설정 파일, HTTP, IAM, 웹 콘솔 관련 코드는 `src/core/`에 단 1줄도 넣지 않는다.
+1. **Wimble 커널 경계 유지**: 설정 파일, HTTP, IAM, 웹 콘솔 관련 코드는 외부 `wimble` 커널에 넣지 않는다.
 2. **`http_gateway → sdk` 단방향 유지**: 스키마 JSON→`BRSCHM02` 컴파일, RBAC 최종 판정, 감사 로그 기록은 모두 클러스터(`src/product/`)가 단일 정본으로 수행한다.
 3. **UI는 운영 표면일 뿐 보안 경계가 아니다**: 프론트엔드는 `/v1/auth/me`로 메뉴·버튼만 숨기며, 모든 권한 검사와 감사 로그는 Zig 엔진이 최종 강제한다.
 4. **`zig build`의 Node.js 무의존**: `ui/`가 없어도 `zig build`·테스트·운영 바이너리는 100% 독립 빌드된다.

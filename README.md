@@ -12,23 +12,23 @@
 
 **English** | [한국어](README.ko.md)
 
-**Burnish** is a distributed Multi-Raft search, vector, and multi-hop relational join engine written in Zig, powered by the pure-Zig [**Wimble**](https://github.com/tiger3p/wimble) search kernel.
+**Burnish** is a distributed Multi-Raft search, vector, and multi-hop relational join engine written in Zig, built on the pure-Zig [**Wimble**](https://github.com/tiger3p/wimble) search kernel.
 
-Search full-text, dense/sparse vectors, and dynamic cross-shard entity graphs at one consistent HLC snapshot — with in-engine reranker plugins, 1-RTT recursive hydration, and an embedded Admin Console in a single native binary.
+It lets you query full-text, dense and sparse vectors, and cross-shard entity relations at a single HLC snapshot, with in-engine reranker plugins, 1-RTT related-entity hydration, and a built-in Admin Console in one native binary.
 
-*(Only need a single-shard embedded Zig library instead of a distributed server? Use [Wimble](https://github.com/tiger3p/wimble) directly.)*
+*(If you only need an embedded single-shard Zig library without a server, [Wimble](https://github.com/tiger3p/wimble) is available on its own.)*
 
 ---
 
-## One query, one snapshot, zero glue code
+## Example: multi-hop search in one request
 
-Consider a real-world RAG or authorization graph distributed across shards:
+Consider an authorization or RAG graph spread across shards:
 
 ```text
 user ──member_of──▶ group ◀──allowed_groups── document ◀──in_document── chunk
 ```
 
-In Burnish, a single `POST /v1/search` filters chunks through a **3-hop cross-shard ACL join**, fuses **global BM25 + dense HNSW vectors via RRF**, and **hydrates parent documents in 1-RTT** — all pinned to one Hybrid Logical Clock (`HLC`) snapshot:
+A single `POST /v1/search` request can filter chunks through a 3-hop cross-shard relation, combine global BM25 and dense HNSW vectors with RRF, and include parent document fields in one round trip at one Hybrid Logical Clock (`HLC`) snapshot:
 
 ```json
 {
@@ -66,36 +66,36 @@ In Burnish, a single `POST /v1/search` filters chunks through a **3-hop cross-sh
 }
 ```
 
-When Alice is added to or removed from a group, you send **one** `PATCH /v1/entities/user/alice` — **zero chunk re-indexing**, and the next `mode: "fresh"` query reflects the permission change immediately. See the runnable demo in [`examples/rag-acl/demo.mjs`](examples/rag-acl/demo.mjs).
+When Alice's group membership changes, a single `PATCH /v1/entities/user/alice` updates the relation without re-indexing chunks, and the next `mode: "fresh"` search sees the update immediately. A runnable walkthrough is in [`examples/rag-acl/demo.mjs`](examples/rag-acl/demo.mjs).
 
 ---
 
-## Scope & design focus
+## What Burnish focuses on
 
-Burnish focuses on serving live entity graphs where full-text search, vectors, and relational filtering need to stay consistent under concurrent updates:
+Burnish is designed for live entity graphs where full-text search, vectors, and relational filters change concurrently:
 
-- **Single native Zig binary**: No JVM runtime or GC tuning. Runs as one node for development or a Multi-Raft cluster for high availability.
-- **Cross-shard dynamic relations**: N-hop `DenseReverse CSR` joins, `OR(BM25, relation)`, relation score reductions, 1-RTT recursive `include`, and automatic target delete/recreate reconnection.
-- **Unified retrieval & updates**: Global exact BM25, dense HNSW (`FP32`/`scalar8`/`binary`), sparse WAND, hybrid RRF, atomic numeric `PATCH inc`, and Wimble COW `ValueImage` column-only `PATCH` (zero text re-tokenization and zero HNSW rebuild).
-- **In-engine extensibility**: C ABI v1 query/reranker plugins and C ABI v1 external multilingual tokenizer plugins.
+- **Single native Zig binary**: Runs as one node for local development or a Multi-Raft cluster for high availability.
+- **Cross-shard dynamic relations**: Fixed-hop `DenseReverse CSR` joins, `OR(BM25, relation)`, relation score reductions, 1-RTT recursive `include`, and automatic reconnection when a deleted target is recreated under the same key.
+- **Unified search and lightweight partial updates**: Global BM25, dense HNSW (`FP32` / `scalar8` / `binary`), sparse WAND, hybrid RRF, atomic numeric `PATCH inc`, and Wimble copy-on-write `ValueImage` column-only `PATCH` without re-tokenizing text or rebuilding HNSW graphs.
+- **In-engine plugins**: C ABI v1 query/reranker plugins and C ABI v1 external multilingual tokenizer plugins.
 
-What is deliberately out of scope:
-- Unbounded recursive graph traversal (`1..*` shortest-path / cycle / PageRank) — Burnish supports fixed-hop relational DAG joins.
+Areas deliberately left out of scope:
+- Unbounded recursive graph traversals (`1..*` shortest path, cycle detection, PageRank). Burnish handles fixed-hop relational DAG joins.
 - Log/metrics ingestion pipelines and dashboarding stacks.
-- In-process single-shard embedding without a server — use [Wimble](https://github.com/tiger3p/wimble) directly.
+- Single-shard in-process embedding without a server. Use [Wimble](https://github.com/tiger3p/wimble) directly for that.
 
 ---
 
-## Consistency & durability model
+## Consistency and storage
 
-- **Multi-Raft consensus**: Every node runs a `Meta-Raft` group (cluster topology, collections, schemas, IAM ledger) and per-shard `Shard-Raft` groups multiplexed over one segmented `SharedWal`.
-- **HLC snapshot reads**: Queries select `"nrt"` (low-latency closed-timestamp read), `"fresh"` (barrier at current leader HLC), or `{"at_least": ...}` (read-your-writes token) — keeping lexical stats, vectors, relations, aggregations, and cursor pages on one exact timestamp.
-- **Single-SSOT storage & fast restart**: Canonical bodies live once in `BodyStore` (`BRBODY02`, optional XChaCha20-Poly1305 at-rest encryption); Wimble indexes strip duplicate `.store` payloads. `BRIMAGE7` checkpoints enable fast warm restart, and WAL replay recovers unclean crashes.
-- **Online elasticity & isolation**: Supports online shard split/merge, 4:1 geometric LSM dense-vector compaction (avoiding $O(N^2)$ HNSW rebuild cascades during bulk loads), and deterministic per-document error rejection (HTTP `400`, never fencing healthy shards).
+- **Multi-Raft consensus**: Each node runs a `Meta-Raft` group (cluster topology, collections, schemas, IAM ledger) alongside per-shard `Shard-Raft` groups sharing one segmented `SharedWal`.
+- **HLC snapshot reads**: Queries pick `"nrt"` (closed-timestamp read), `"fresh"` (barrier at current leader HLC), or `{"at_least": ...}` (read-your-writes token) so lexical stats, vectors, relations, aggregations, and pagination stay consistent on one timestamp.
+- **Single-copy storage and restart**: Canonical bodies are stored once in `BodyStore` (`BRBODY02`, optional XChaCha20-Poly1305 encryption at rest) rather than duplicated inside Wimble segments. `BRIMAGE7` checkpoints support warm restart, and WAL replay recovers from unclean crashes.
+- **Online elasticity and input isolation**: Supports online shard split/merge, 4:1 geometric LSM dense-vector compaction during sustained bulk writes, and per-document HTTP `400` validation errors without fencing healthy shards.
 
 ---
 
-## Quick start
+## Getting started
 
 ### 1. Single container (node + HTTP API + Admin Console)
 
@@ -108,15 +108,15 @@ docker run --rm -p 8080:8080 \
 
 Open **`http://127.0.0.1:8080/`** in your browser and sign in with `admin` / `ChangeMe!2026`.
 
-*(To omit the optional bundled `bmo-ko` Korean tokenizer model weights for a smaller image: `docker build --build-arg WITH_BMO_KO=false -t burnish:latest .`)*
+*(To build a smaller image without the optional bundled `bmo-ko` Korean tokenizer models: `docker build --build-arg WITH_BMO_KO=false -t burnish:latest .`)*
 
-### 2. 3-node HA Multi-Raft cluster
+### 2. 3-node Multi-Raft cluster
 
 ```sh
 BURNISH_ADMIN_PASSWORD='ChangeMe!2026' docker compose up -d --build
 ```
 
-### 3. Create a collection, write, atomic `PATCH inc`, and search
+### 3. Create a collection, write, increment, and search
 
 ```sh
 # Login and grab a bearer token
@@ -141,7 +141,7 @@ curl -sS -X PUT http://127.0.0.1:8080/v1/entities/articles/a1 \
   -H 'content-type: application/json' \
   -d '{"fields":{"title":"Distributed Multi-Raft search in Zig","views":10}}'
 
-# Atomic numeric increment (uses COW ValueImage — zero text re-tokenization)
+# Atomic numeric increment (column-only COW ValueImage path)
 curl -sS -X PATCH http://127.0.0.1:8080/v1/entities/articles/a1 \
   -H "authorization: Bearer ${TOKEN}" \
   -H 'content-type: application/json' \
@@ -156,30 +156,30 @@ curl -sS -X POST http://127.0.0.1:8080/v1/search \
 
 ---
 
-## Clients, plugins & deployment
+## Clients, plugins, and deployment
 
 | Category | Included in this repository |
 | --- | --- |
-| **Client SDKs & bindings** | Native TLS Zig SDK (`src/client.zig`), C ABI (`libburnish_client`, [`include/burnish_client.h`](include/burnish_client.h)), [Python](bindings/python/), [TypeScript](bindings/typescript/) |
-| **Gateways & AI tooling** | Standalone REST/JSON gateway (`burnish-http`), embedded React/TS Admin Console (`ui/`), MCP server ([`tools/mcp/`](tools/mcp/)) |
+| **Client SDKs and bindings** | Native TLS Zig SDK (`src/client.zig`), C ABI (`libburnish_client`, [`include/burnish_client.h`](include/burnish_client.h)), [Python](bindings/python/), [TypeScript](bindings/typescript/) |
+| **Gateways and tooling** | Standalone REST/JSON gateway (`burnish-http`), embedded React/TS Admin Console (`ui/`), MCP server ([`tools/mcp/`](tools/mcp/)) |
 | **Plugin ABIs** | In-engine C ABI v1 query/reranker plugins ([`include/burnish_plugin.h`](include/burnish_plugin.h)), C ABI v1 external tokenizer plugins ([`include/wimble_tokenizer_plugin.h`](include/wimble_tokenizer_plugin.h)), optional Korean `bmo-ko` plugin ([`plugins/bmo-ko/`](plugins/bmo-ko/)) |
 | **Deployment** | [`Dockerfile`](Dockerfile), 3-node [`docker-compose.yml`](docker-compose.yml), Kubernetes Helm chart ([`deploy/helm/burnish/`](deploy/helm/burnish/)), systemd units ([`deploy/systemd/`](deploy/systemd/)) |
 
 ---
 
-## Limitations (`v0.1.0`)
+## Current boundaries (`v0.1.0`)
 
-- **Pre-1.0 formats & APIs**: On-disk formats (`BRWAL`, `BRBODY`, `BRIMAGE`, `BRCSR`), wire frames, and HTTP/DSL specs may still change before `v1.0.0`.
-- **Large-scale field validation**: Single-node, loopback multi-node, deterministic Raft simulation (`test-raft-dst`), and Wikipedia/relational/vector benchmarks are tested continuously, but large physical LAN clusters and 100M+ disk-bound workloads still need more real-world mileage.
+- **Pre-1.0 formats and APIs**: On-disk formats (`BRWAL`, `BRBODY`, `BRIMAGE`, `BRCSR`), wire frames, and HTTP/DSL specs may change before `v1.0.0`.
+- **Large-scale field validation**: Single-node, loopback multi-node, deterministic Raft simulation (`test-raft-dst`), and Wikipedia/relational/vector benchmarks are tested regularly (see [`docs/benchmarks.md`](docs/benchmarks.md)), while large physical LAN clusters and 100M+ disk-bound workloads still need more field validation.
 - **Build requirements**: Targets **Zig `0.17.1`** ([`mise.toml`](mise.toml)) and **OpenSSL 3**.
 
 ---
 
-## Building & testing from source
+## Building and testing from source
 
 ```sh
 zig build                                    # Build burnish, burnish-http, libburnish_client
-zig build test-product-unit --summary all    # Unit & architectural invariant tests
+zig build test-product-unit --summary all    # Unit and architectural invariant tests
 zig build test-client --summary all          # Native SDK, HTTP gateway, and C ABI tests
 zig build test-product-e2e --summary all     # Live multi-node, HTTP, and C plugin E2E suites
 zig build test-raft-dst -Dseeds=100 -Dhost-seeds=32
@@ -187,19 +187,22 @@ zig build test-raft-dst -Dseeds=100 -Dhost-seeds=32
 
 ---
 
-## Documentation
+## Documentation and benchmarks
 
-- [`ARCHITECTURE.md`](ARCHITECTURE.md) — system layers, Multi-Raft/HLC, Wimble integration, and source map
-- [`docs/QUICKSTART.md`](docs/QUICKSTART.md) · [`docs/RUN.md`](docs/RUN.md) — cluster setup, `burnish.yaml`, TLS, IAM, backups, encryption, metrics
-- [`docs/design/query-dsl.md`](docs/design/query-dsl.md) — Query DSL v2 (lexical, vector, hybrid, relations, scoring, aggregations)
+- [`docs/benchmarks.md`](docs/benchmarks.md) ([한국어](docs/benchmarks.ko.md)): Full-text, relational join, Multi-Raft, vector, and aggregation measurements, areas behind, and unmeasured limits
+- [`ARCHITECTURE.md`](ARCHITECTURE.md): System layers, Multi-Raft/HLC, Wimble integration, and source map
+- [`docs/QUICKSTART.md`](docs/QUICKSTART.md) · [`docs/RUN.md`](docs/RUN.md): Cluster setup, `burnish.yaml`, TLS, IAM, backups, encryption, and metrics
+- [`docs/design/query-dsl.md`](docs/design/query-dsl.md): Query DSL v2 (lexical, vector, hybrid, relations, scoring, aggregations)
 - [`docs/architecture/multiraft.md`](docs/architecture/multiraft.md) · [`docs/contracts/client.md`](docs/contracts/client.md)
 - [`CHANGELOG.md`](CHANGELOG.md) · [`CONTRIBUTING.md`](CONTRIBUTING.md) · [`SECURITY.md`](SECURITY.md)
+
+Feedback, issue reports, and contributions are welcome. See [`CONTRIBUTING.md`](CONTRIBUTING.md).
 
 ---
 
 ## License
 
-Dual-licensed along the client/server architectural boundary (enforced automatically by `src/product/architecture_guard_test.zig`):
+Dual-licensed along the client/server boundary (enforced automatically by `src/product/architecture_guard_test.zig`):
 
 - **MIT**: `src/runtime/`, `src/protocol/`, `src/net/`, `src/sdk/`, `src/client.zig`, `src/c_client/`, `include/`, `bindings/`, `plugins/bmo-ko/`, and the external [`tiger3p/wimble`](https://github.com/tiger3p/wimble) kernel.
 - **PolyForm-Shield-1.0.0**: `src/product/`, `src/cli/`, `src/http_gateway/`, `ui/` (free for internal and SaaS backend use at any scale; commercial license required only to sell Burnish itself as a competing search/DBaaS product).

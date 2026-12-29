@@ -1,6 +1,6 @@
 # Wimble & Burnish Brand Assets
 
-**Wimble** (`src/core/`, 단일 샤드 임베디드 검색·압축·벡터 커널)과 **Burnish** (`src/product/`, 분산 멀티-래프트 검색·엔티티 엔진)의 공식 배포용 브랜드 SVG 정본입니다.
+**Wimble** ([`tiger3p/wimble`](https://github.com/tiger3p/wimble), 단일 샤드 임베디드 검색·압축·벡터 커널)과 **Burnish** (`src/product/`, 분산 멀티-래프트 검색·엔티티 엔진)의 공식 배포용 브랜드 SVG 정본입니다.
 
 모든 파일은 **외부 폰트·`<mask>`·`<clipPath>` 의존성 0%** 의 순수 베이크 `<path>` 벡터로 제작되어 GitHub README, 웹/문서 UI, 파비콘, 네이티브 앱 아이콘에서 동일하게 렌더링됩니다.
 

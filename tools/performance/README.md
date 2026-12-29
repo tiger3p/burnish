@@ -1,10 +1,10 @@
-# Burnish · Wimble 성능 벤치마크 스위트
+# Burnish 성능 벤치마크 스위트
 
-## 정본 벤치마크 스위트 (P1–P5, 재현 가능 · 독립 오라클 검증)
+## 벤치마크 스위트 (P2–P5, 독립 오라클 검증)
 
-공용 유틸리티는 [bench_common.py](bench_common.py)에 통합되어 있으며 저장소 루트를 자동 탐색합니다(기본 결과 경로: `$TMPDIR/burnish-bench/*.json`, `--out`으로 재정의 가능).
+공용 유틸리티는 [bench_common.py](bench_common.py)에 통합되어 있으며 저장소 루트를 자동 탐색합니다(기본 결과 경로: `$TMPDIR/burnish-bench/*.json`, `--out`으로 재정의 가능). 측정 요약과 한계는 [docs/benchmarks.ko.md](../../docs/benchmarks.ko.md)([English](../../docs/benchmarks.md))에 정리되어 있습니다.
 
-- **P1 순수 코어 (`p1_core/`)**: `run_p1_1.py`(embedded-wiki), `run_p1_2_3.py`(127,284 실기사 색인 매트릭스 + 27개 검색/집계 질의 + 동적 갱신 + 독립 오라클). Wimble(`wimble_p1_bench.zig`) vs Tantivy vs Lucene(`LuceneP1Bench.java`).
+- **P1 순수 코어**: 단일 샤드 Wimble 코어 벤치마크(`p1_core/`, `embedded-wiki/`)는 [`tiger3p/wimble`](https://github.com/tiger3p/wimble) 저장소의 `benchmarks/`로 분리되어 있습니다.
 - **P2 범용 HTTP (`p2_http/`)**: `run_p2.py` + `http_loadgen.rs` (`--burnish-only`, `--smoke`, `--out`). Burnish vs Elasticsearch 9.5.6.
 - **P3 동적 관계 및 분산 조인 (`p3_relations/`)**: `run_p3.py` (1·2·3·5·10홉 트리, 다대다·Zipf·순환·동시 변경 + 독립 그래프 오라클).
 - **P4 분산·장애·복구·장기 부하 (`p4_distributed/`)**: `run_p4.py` (1노드 RF=1 vs 3노드 RF=3, SIGTERM/SIGKILL 복구, 45초 혼합 드리프트).
@@ -15,11 +15,13 @@
 
 ## 레거시 SDK 부하·정답·자원 평가 (`.mjs` 하네스)
 
-관계 비교는 [측정 방법론](../../docs/evidence/METHOD.md)과 [성능 교훈](../../docs/evidence/performance-lessons.md)을 따른다. `node tools/performance/relation-comparison.mjs <새 디렉터리> <fanout>`이 100k 엔티티를 고정한 입력을 생성한다. fanout10/50은 각각1M/4.6M edge다. 생성된 `scenario.json`을 기존 `run.mjs --scenario=... --rate=10 --duration=62 --warmup=0`에 전달한다. 나머지 host/resource/binary/watchdog 인자는 해당 회차 manifest에 기록한다.
+관계 비교 결과와 측정 기준은 [벤치마크](../../docs/benchmarks.ko.md)를 참고한다. `node tools/performance/relation-comparison.mjs <새 디렉터리> <fanout>`이 100k 엔티티를 고정한 입력을 생성한다. fanout10/50은 각각1M/4.6M edge다. 생성된 `scenario.json`을 기존 `run.mjs --scenario=... --rate=10 --duration=62 --warmup=0`에 전달한다. 나머지 host/resource/binary/watchdog 인자는 해당 회차 manifest에 기록한다.
+
+*(참고: 순수 단일 샤드 Wimble 코어 벤치마크인 `p1_core/`와 `embedded-wiki/`는 [`tiger3p/wimble`](https://github.com/tiger3p/wimble) 저장소의 `benchmarks/`로 분리되어 있습니다.)*
 
 ES adapter는 `node tools/performance/compare-relations-elasticsearch.mjs <scenario.json> <새 결과 디렉터리> <공식 client module> <CA> <password file> [full|ingest-only]`다. parent/child join이 아니라 keyword reference와 PIT·애플리케이션 semijoin이며 추가 RPC와 클라이언트 비용을 포함한다. 초기화할 새 전용 ES 데이터 디렉터리에서 실행한다. `report-relations.mjs <Zig 결과> <ES 결과> <출력 JSON>`은 고정된 정적400회와 변경200회를 분리해 집계한다. 초기 적재에 실패한 회차는 성공 조회 비교표를 만들지 않는다. 제품 코드·Core는 변경하지 않는다.
 
-외부 제품의 공통 적재 baseline은 `compare-elasticsearch.mjs`를 사용한다. 이 driver는 100k text/value·사본1·종류별8shard의 좁은 비교용이며 관계 입력을 거부한다. 전체 관계 제품의 속도나 검색 부하를 대신하지 않는다. 실행 조건·판정 규칙은 [측정 방법론](../../docs/evidence/METHOD.md)이 소유한다.
+외부 제품의 공통 적재 baseline은 `compare-elasticsearch.mjs`를 사용한다. 이 driver는 100k text/value·사본1·종류별8shard의 좁은 비교용이며 관계 입력을 거부한다. 전체 관계 제품의 속도나 검색 부하를 대신하지 않는다. 실행 조건·판정 규칙은 [벤치마크](../../docs/benchmarks.ko.md)를 따른다.
 
 공식 Elasticsearch9.5.6 macOS ARM archive를 SHA512 검증 후 별도 작업 디렉터리에 푼다. fixture 전용 `path.data`와 `path.logs`, loopback HTTPS19200·PEM 인증서·file realm의 `comparison` 사용자를 준비한다. bundled JDK와 `-Xms2g -Xmx2g`로 실행한다. fixture 전용 `zscompare-a/b/c`가 없는 상태에서 호출하며 기존 index를 자동 삭제하지 않는다. high disk watermark는 기존 시험의30GiB 여유를 지키는 절대 bytes로 명시한다.
 
@@ -141,11 +143,11 @@ Oracle는 frozen 입력의 byte offset/length와 실제 mutation 영수증만 ve
 
 Xcode 수집 시 실행물을 빌드한 object cache를 dSYM 생성까지 유지한다. `dsymutil`의 UUID가 실행물과 같아도 object 누락 시 함수명만 있고 제품 소스 줄 정보가 없을 수 있다. 수집기는 object 누락을 기록하고 적재 전에 중단한다. 장기 보관할 실행물은 완전한 dSYM도 함께 보존하며 다른 UUID의 dSYM으로 원본 trace를 해석하지 않는다.
 
-텍스트와 관계 조합은 [측정 방법론](../../docs/evidence/METHOD.md)과 [성능 교훈](../../docs/evidence/performance-lessons.md)을 따른다. `node tools/performance/relation-text.mjs <관계 scenario.json> <새 디렉터리> <군별 표본 수>`가 텍스트 위치·Boolean·구문·prefix·관계 분기와 1~10홉 입력을 생성한다. 출력 requests와 `rate * duration`을 일치시킨다. 최초 1표본은 오류 판별용이고 분위수 성능 판정으로 사용하지 않는다. `--dsym=<보관 dSYM 경로>`는 UUID가 일치하는 기존 심벌로 Xcode를 실행하며 기본 동작은 현재 빌드 캐시에서 dsymutil로 생성한다.
+텍스트와 관계 조합 비교 기준은 [벤치마크](../../docs/benchmarks.ko.md)를 참고한다. `node tools/performance/relation-text.mjs <관계 scenario.json> <새 디렉터리> <군별 표본 수>`가 텍스트 위치·Boolean·구문·prefix·관계 분기와 1~10홉 입력을 생성한다. 출력 requests와 `rate * duration`을 일치시킨다. 최초 1표본은 오류 판별용이고 분위수 성능 판정으로 사용하지 않는다. `--dsym=<보관 dSYM 경로>`는 UUID가 일치하는 기존 심벌로 Xcode를 실행하며 기본 동작은 현재 빌드 캐시에서 dsymutil로 생성한다.
 
 생성된 text scenario를 입력으로 같은 명령의 마지막 인자에 `checks`를 주면 `cluster`·`updates`·`extra` 하위 시나리오를 만든다. `cluster`는 `--nodes=4`, `extra`는 `--page-probe=true`로 실행한다. rate1에서 duration은 각각6·30·4다. 이들은 정답·수명 진단이며 적은 표본의 지연을 꼬리 성능 목표로 판정하지 않는다.
 
-ES 서버 내부 조인 비교는 [네이티브 조인 결과](../../docs/evidence/es-native-join-results.json)와 [성능 교훈](../../docs/evidence/performance-lessons.md)을 참고한다. `node tools/performance/native-join.mjs <새 디렉터리> 20`이 100,000문서·99,000관계의 깊이10 단일 부모 트리와 1,540질의를 생성한다. 두 엔진 모두 출력 `fixture/scenario.json`을 사용한다. 기존 다대다 fixture를 ES parent/child에 그대로 표현한 것으로 해석하지 않는다.
+ES 서버 내부 조인 비교 결과는 [벤치마크](../../docs/benchmarks.ko.md)를 참고한다. `node tools/performance/native-join.mjs <새 디렉터리> 20`이 100,000문서·99,000관계의 깊이10 단일 부모 트리와 1,540질의를 생성한다. 두 엔진 모두 출력 `fixture/scenario.json`을 사용한다. 기존 다대다 fixture를 ES parent/child에 그대로 표현한 것으로 해석하지 않는다.
 
 ```sh
 node tools/performance/compare-native-joins-elasticsearch.mjs \

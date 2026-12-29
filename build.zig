@@ -314,31 +314,6 @@ pub fn build(b: *std.Build) void {
         }
     }
 
-    const check_examples = b.step("check-examples", "Compile the embedded benchmark targets against the wimble package");
-    const embedded_wiki_exe = b.addExecutable(.{
-        .name = "wimble-embedded-wiki-check",
-        .root_module = b.createModule(.{
-            .root_source_file = b.path("tools/performance/embedded-wiki/zig.zig"),
-            .target = target,
-            .optimize = optimize,
-            .imports = &.{.{ .name = "wimble", .module = wimble_mod }},
-        }),
-    });
-    check_examples.dependOn(&embedded_wiki_exe.step);
-    const korean_bridge_lib = b.addLibrary(.{
-        .linkage = .dynamic,
-        .name = "wimble-korean-bridge-check",
-        .root_module = b.createModule(.{
-            .root_source_file = b.path("tools/performance/embedded-wiki/korean_bridge.zig"),
-            .target = target,
-            .optimize = optimize,
-            .link_libc = true,
-            .pic = linux_pic,
-            .imports = &.{.{ .name = "wimble", .module = wimble_mod }},
-        }),
-    });
-    check_examples.dependOn(&korean_bridge_lib.step);
-
     const client_tests = b.addTest(.{
         .filters = test_filters,
         .root_module = b.createModule(.{ .root_source_file = b.path("src/client_tests.zig"), .target = target, .optimize = optimize, .link_libc = true, .pic = linux_pic }),
@@ -458,5 +433,4 @@ pub fn build(b: *std.Build) void {
     test_step.dependOn(&run_product_unit_tests.step);
     test_step.dependOn(test_client_step);
     test_step.dependOn(&exe.step);
-    if (test_filters.len == 0) test_step.dependOn(check_examples);
 }

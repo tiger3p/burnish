@@ -14,7 +14,7 @@ reference는 source 엔티티에 저장된 대상 식별자다. 저장된 refere
 
 ## 변경과 관측
 
-명령은 조건과 요청 identity를 포함하는 변경 의도다. 논리 결과는 권위자가 확정한 성공 또는 실패다. 응답을 받지 못한 요청은 결과가 불확실할 수 있다. `write_version`은 domain 안의 확정 변경 포함 순서를 나타내는 opaque 검색 frontier다. 같은 activation의 여러 성공 item이 공유할 수 있다. `entity_revision`은 엔티티의 개별 성공 변경을 구별하는 CAS equality 토큰이다. incarnation은 삭제 후 재생성한 객체를 구별한다. 검색 at_least와 source CAS에 같은 토큰을 쓰지 않는다. 정규 encoding은 [프로토콜](../design/protocol.md)이 소유한다.
+명령은 조건과 요청 identity를 포함하는 변경 의도다. 논리 결과는 권위자가 확정한 성공 또는 실패다. 응답을 받지 못한 요청은 결과가 불확실할 수 있다. `write_version`은 domain 안의 확정 변경 포함 순서를 나타내는 opaque 검색 frontier다. 같은 activation의 여러 성공 item이 공유할 수 있다. `entity_revision`은 엔티티의 개별 성공 변경을 구별하는 CAS equality 토큰이다. incarnation은 삭제 후 재생성한 객체를 구별한다. 검색 at_least와 source CAS에 같은 토큰을 쓰지 않는다. 정규 encoding은 [클라이언트 프로토콜](../design/client-protocol.md)이 소유한다.
 
 검색 시점은 질의가 함께 관측하는 논리 상태다. 완성 검색 시점은 필요한 모든 논리 샤드에서 그 상태를 읽을 수 있는 자료와 coverage를 갖춘 시점이다. 기본 NRT는 마지막 완성 시점을 읽고, `fresh`와 `at_least`는 제품 계약의 최신성 조건을 추가한다.
 

@@ -110,7 +110,7 @@ PUT/PATCH는 `kind key request_identity input_file`, DELETE는 `kind key request
 
 ## HTTP/HTTPS API 게이트웨이 (`burnish-http`)
 
-`burnish-http`는 `burnish_client` SDK만을 소비하는 독립 실행형 HTTP/1.1·HTTPS 게이트웨이다(`src/core/`·`src/product/` 무의존).
+`burnish-http`는 `burnish_client` SDK만을 소비하는 독립 실행형 HTTP/1.1·HTTPS 게이트웨이다(`wimble`·`src/product/` 무의존).
 
 - **Keep-Alive & HTTPS**: 유휴 연결을 `acceptLoop` `poll()`에서 다중화해 소수 워커로도 대규모 지속 연결을 기아 없이 수용한다(`--keep-alive-ms`, `--max-requests-per-conn`, `--max-connections`). `--tls-cert`·`--tls-key`(또는 JSON `tls_cert_file`·`tls_key_file`)를 지정하면 OpenSSL 3 기반 HTTPS로 기동하며 `ready https=<addr>`를 출력한다.
 - **압축 & CORS**: `Accept-Encoding` 품질 가중치(`q=`)에 따라 임계치(`--min-compress-bytes`, 기본 `256`B) 이상 응답을 `zstd` 또는 `gzip`으로 압축하고 `Vary: Accept-Encoding`을 설정한다. `--cors-origin`(`*` 또는 명시적 allowlist) 설정 시 `OPTIONS` Preflight(`204 No Content`)와 `Vary: Origin`을 처리한다.

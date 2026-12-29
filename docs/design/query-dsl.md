@@ -8,7 +8,7 @@
 - 제품 요구: [제품 계약](../product/requirements.md)
 - 외부 프로토콜: [DESIGN-CLIENT-PROTOCOL](client-protocol.md)
 - Zig SDK 경계: [DESIGN-ZIG-SDK](zig-sdk.md)
-- 근거 및 비용 판정: [EVIDENCE-METHOD](../evidence/METHOD.md)
+- 벤치마크 및 측정 기준: [benchmarks.ko.md](../benchmarks.ko.md)
 
 ---
 
@@ -17,12 +17,12 @@
 Burnish Query DSL v2는 와이어 IR(`values.Plan`, `relations.Plan`, `positions.Query`, `json_nested`)의 정수 인덱스 조립 구조를 사용자 표면에서 완전히 제거하고, **4개의 직교 빌딩블록**으로 전체 검색·벡터·관계·집계 기능을 통일한다.
 
 1. **Schema-First 단일 태그 규칙**: 모든 연산자는 `{ "<verb>": <spec> }` 단일 키 객체로 표현하며, 사용자 필드명은 항상 값(`"field": "title"`)으로만 등장한다. Elasticsearch의 동적 키 맵(`{"term": {"title": "a"}}`)을 금지해 JSON Schema·OpenAPI·TypeScript·정적 진단 경로의 모호함을 0으로 유지한다.
-2. **선언적 외부, 비재귀 평면 DAG 내부**: [src/sdk/dsl.zig](../../src/sdk/dsl.zig) 단일 SSOT 컴파일러가 선언적·재귀적 JSON을 검증·컴파일해 기존의 안전한 비재귀 바이너리 DAG([query.zig](../../src/protocol/search/query.zig), [values.zig](../../src/protocol/search/values.zig), [relations.zig](../../src/protocol/search/relations.zig), [window.zig](../../src/protocol/search/window.zig))로 하강한다. `dsl.zig`는 `src/core/`·`src/product/`를 import하지 않는다.
+2. **선언적 외부, 비재귀 평면 DAG 내부**: [src/sdk/dsl.zig](../../src/sdk/dsl.zig) 단일 SSOT 컴파일러가 선언적·재귀적 JSON을 검증·컴파일해 기존의 안전한 비재귀 바이너리 DAG([query.zig](../../src/protocol/search/query.zig), [values.zig](../../src/protocol/search/values.zig), [relations.zig](../../src/protocol/search/relations.zig), [window.zig](../../src/protocol/search/window.zig))로 하강한다. `dsl.zig`는 `wimble`·`src/product/`를 import하지 않는다.
 3. **모집단과 후보 탐색의 정직한 분리**: `query` + `filter`(+ `relation` 세미조인)가 정확한 모집단(`count`, `aggs`, `suggest`)을 결정한다. `retrieve`(ANN/하이브리드/다단계 `prefetch`/리랭크/MMR)는 그 모집단 안에서 Top-K 후보와 기본 점수를 산출하며, `{"var": "score"}`는 `score`·`sort`에서만 허용하고 `filter`·`aggs`·`select`에서는 컴파일 시점에 거부한다(최종 점수는 각 히트의 최상위 `score` 필드로 항상 반환된다).
 4. **동일 HLC 스냅샷 격리**: 본 검색, 다중 홉 `relation`, `include` 하이드레이션, `json_nested inner_hits`, 분산 집계 및 커서 페이징은 모두 단일 `read_ts`에서 실행된다.
 5. **명시적 비대상 경계 (2가지)**:
    - 가변 깊이 재귀 경로 탐색(`1..*` 최단경로·사이클·PPR) 및 그래프 DB화 — 고정 홉 DAG와 저수준 조인(`relation`·`include`)만 제공한다.
-   - 튜링완전 런타임 스크립트(`Painless`급 루프·임의 문자열 파싱) — 안전한 선언적 `Expression` AST와 코어의 bounded 산술 바이트코드([script/program.zig](../../src/core/script/program.zig)) 및 외부/GBDT `rerank` 모델만 제공한다.
+   - 튜링완전 런타임 스크립트(`Painless`급 루프·임의 문자열 파싱) 대신 안전한 선언적 `Expression` AST와 Wimble 코어의 bounded 산술 바이트코드(`wimble` `script/program.zig`) 및 외부/GBDT `rerank` 모델만 제공한다.
 
 ---
 
@@ -166,18 +166,18 @@ Output     : source, select, include, highlight, explain, offset, limit, page
 
 ## 4. Wimble Core 경계 변경 (100% 순수 Zig · 단일 샤드 한정)
 
-`src/core/`에는 분산·라우팅·프로토콜·HTTP 개념을 단 1줄도 넣지 않는다. 단일 샤드 커널 본연의 5가지 좁고 깔끔한 개선만 수행한다.
+외부 [`tiger3p/wimble`](https://github.com/tiger3p/wimble) 커널에는 분산·라우팅·프로토콜·HTTP 개념을 넣지 않는다. 단일 샤드 커널 본연의 5가지 기능만 활용한다.
 
-1. **`PreparedMembership` AST 임베딩 허용** ([prepare/context.zig](../../src/core/query/prepare/context.zig), [reader.zig](../../src/core/index/read/reader.zig)):
+1. **`PreparedMembership` AST 임베딩 허용** (`wimble` `query/prepare/context.zig`, `index/read/reader.zig`):
    - `PrepareInputs`에 `allow_embedded_membership: bool = false`를 추가해 기존 `reader.prepare()`의 엄격 거절 테스트를 보존하면서, `reader.prepareWith` 호출 시 `BooleanNode.{musts,shoulds,must_nots}` 내부의 `Node.prepared_membership`를 스냅샷 해시 검증 + 다중 retain/release 수명으로 안전하게 허용한다.
    - `Node.constant_terms` 역시 사전 검증된 `terms` 집합 최적화로 열거나 `Boolean.shoulds` + `constant_score`로 안전 하강한다.
-2. **양변 표현식 비교 `Predicate.compare_bindings`** ([frame/model.zig](../../src/core/query/frame/model.zig), `owner.zig`, `collect.zig`):
+2. **양변 표현식 비교 `Predicate.compare_bindings`** (`wimble` `query/frame/model.zig`, `owner.zig`, `collect.zig`):
    - `Expression.conditional`이 이미 쓰는 `compare_mode: enum { float, integer, exact }`를 공용 헬퍼로 추출해 `Predicate.compare_bindings`에 적용하고, `left`/`right` 양쪽 `.computed`를 `eager_expr`에 등록한다.
-3. **수집기 `min_score` 지원** ([vector/search.zig](../../src/core/vector/search.zig), `score_topk.zig`, `frame/model.zig`, `frame/collect.zig`):
+3. **수집기 `min_score` 지원** (`wimble` `vector/search.zig`, `score_topk.zig`, `frame/model.zig`, `frame/collect.zig`):
    - `ScoreTopK`와 `Frame.CollectRequest`에 `min_score: ?f32 = null`을 추가해 Block-Max WAND / Sparse WAND 상한 프루닝과 자연스럽게 결합한다.
-4. **집계 부분 상태(Partial State) 추출·병합 API** ([aggregation/tree.zig](../../src/core/aggregation/tree.zig), `numeric.zig`, `tdigest.zig`, `cardinality.zig`, `hll.zig`):
+4. **집계 부분 상태(Partial State) 추출·병합 API** (`wimble` `aggregation/tree.zig`, `numeric.zig`, `tdigest.zig`, `cardinality.zig`, `hll.zig`):
    - 코어 내부에 이미 있는 `segment_partials` 상태를 포인터 없는 순수 값 구조체(`PartialTree`)로 export/merge/finalize하는 공개 API를 제공한다(`stats`의 `mean/m2/correction`, `tdigest` 센트로이드, HLL precision 4..14 통일, `scripted_metric` 상태, `histogram` 희소 인덱스 맵).
-5. **`ZJS3` 매칭 스코프 수집 & 스코프 범위 이터레이터** ([json/nested.zig](../../src/core/json/nested.zig), `json/source.zig`):
+5. **`ZJS3` 매칭 스코프 수집 & 스코프 범위 이터레이터** (`wimble` `json/nested.zig`, `json/source.zig`):
    - 기존 고속 단락 평가 경로는 그대로 두고, `collectMatches()`로 매칭된 객체 스코프의 `(ordinal, event_start, event_end)`를 수집하는 메서드와, `json/source.zig`의 서브슬라이스 `[event_start..event_end]` 스코프 이터레이터를 추가한다.
 
 ---

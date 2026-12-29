@@ -12,23 +12,23 @@
 
 [English](README.md) | **한국어**
 
-**Burnish**는 순수 Zig 검색 커널 [**Wimble**](https://github.com/tiger3p/wimble) 위에 구축한 분산 Multi-Raft 검색·벡터·다중 홉 관계 조인 엔진입니다.
+**Burnish**는 순수 Zig 검색 커널 [**Wimble**](https://github.com/tiger3p/wimble) 위에 만든 분산 Multi-Raft 검색·벡터·다중 홉 관계 조인 엔진입니다.
 
 하나의 HLC 스냅샷 안에서 전문 검색, Dense/Sparse 벡터, 샤드 경계를 넘는 동적 관계 조인, 인-엔진 리랭커 플러그인, 1-RTT 재귀 하이드레이션, 내장 Admin Console을 단일 네이티브 바이너리로 제공합니다.
 
-*(분산 서버가 아니라 단일 샤드 임베디드 Zig 검색 라이브러리만 필요하다면 [Wimble](https://github.com/tiger3p/wimble)을 바로 쓰시면 됩니다.)*
+*(분산 서버 없이 단일 샤드 임베디드 Zig 라이브러리만 필요하시면 [Wimble](https://github.com/tiger3p/wimble)을 바로 사용하실 수 있습니다.)*
 
 ---
 
-## 쿼리 1방, 스냅샷 1개, 동기화 파이프라인 0
+## 예시: 하나의 요청으로 관계와 검색 함께 처리하기
 
-샤드 여러 개에 나뉘어 저장된 실제 RAG 권한 그래프를 생각해 봅시다.
+샤드 여러 개에 나뉘어 저장된 RAG 권한 그래프를 예로 들어 보겠습니다.
 
 ```text
 user ──member_of──▶ group ◀──allowed_groups── document ◀──in_document── chunk
 ```
 
-Burnish에서는 **`POST /v1/search` 1번**으로 **3-홉 분산 ACL 조인** + **전역 BM25 & Dense HNSW RRF 하이브리드 검색** + **부모 문서 1-RTT `include` 하이드레이션**을 모두 같은 HLC 스냅샷에서 끝냅니다.
+Burnish에서는 `POST /v1/search` 한 번으로 3-홉 분산 ACL 조인, 전역 BM25와 Dense HNSW의 RRF 하이브리드 검색, 부모 문서 `include` 하이드레이션을 같은 HLC 스냅샷에서 함께 처리합니다.
 
 ```json
 {
@@ -66,7 +66,7 @@ Burnish에서는 **`POST /v1/search` 1번**으로 **3-홉 분산 ACL 조인** + 
 }
 ```
 
-Alice의 소속 그룹을 추가하거나 회수할 때는 `PATCH /v1/entities/user/alice` **단 1건**만 보내면 됩니다. 수만 개의 `chunk`를 재색인할 필요가 없고, 다음 `mode: "fresh"` 검색에 즉시 반영됩니다. 실행 가능한 전체 데모는 [`examples/rag-acl/demo.mjs`](examples/rag-acl/demo.mjs)에 있습니다.
+Alice의 소속 그룹을 바꾸거나 권한을 회수할 때는 `PATCH /v1/entities/user/alice` 한 건만 보내면 됩니다. `chunk` 문서를 다시 색인할 필요가 없고, 다음 `mode: "fresh"` 검색에 바로 반영됩니다. 직접 실행해 볼 수 있는 전체 데모는 [`examples/rag-acl/demo.mjs`](examples/rag-acl/demo.mjs)에 있습니다.
 
 ---
 
@@ -74,24 +74,24 @@ Alice의 소속 그룹을 추가하거나 회수할 때는 `PATCH /v1/entities/u
 
 Burnish는 전문 검색, 벡터, 동적 엔티티 관계가 쓰기와 동시에 일관되게 동작해야 하는 워크로드에 집중합니다.
 
-- **단일 네이티브 Zig 바이너리**: JVM 런타임이나 GC 튜닝 없이 단일 노드로 바로 띄우거나 Multi-Raft 클러스터로 확장합니다.
-- **샤드 경계를 넘는 동적 관계**: N-홉 `DenseReverse CSR` 조인, `OR(BM25, relation)`, 관계 스코어 축약, 1-RTT 재귀 `include`, 타깃 삭제 후 재생성 자동 재연결을 지원합니다.
-- **통합 검색 및 경량 부분 갱신**: 전역 정확한 BM25, Dense HNSW(`FP32`/`scalar8`/`binary`), Sparse WAND, 하이브리드 RRF, 원자적 숫자 `PATCH inc`, 그리고 본문 재토큰화·HNSW 재구축 없는 Wimble COW `ValueImage` 컬럼 전용 `PATCH`를 제공합니다.
+- **단일 네이티브 Zig 바이너리**: 개발용 단일 노드부터 고가용성 Multi-Raft 클러스터까지 같은 바이너리로 실행합니다.
+- **샤드 경계를 넘는 동적 관계**: 고정 홉 `DenseReverse CSR` 조인, `OR(BM25, relation)`, 관계 스코어 축약, 1-RTT 재귀 `include`, 타깃 삭제 후 재생성 자동 재연결을 지원합니다.
+- **통합 검색과 경량 부분 갱신**: 전역 BM25, Dense HNSW(`FP32` / `scalar8` / `binary`), Sparse WAND, 하이브리드 RRF, 원자적 숫자 `PATCH inc`, 그리고 본문 재토큰화나 HNSW 재구축 없는 Wimble COW `ValueImage` 컬럼 전용 `PATCH`를 제공합니다.
 - **인-엔진 확장성**: C ABI v1 리랭커/쿼리 플러그인과 C ABI v1 외부 다국어 토크나이저 플러그인을 지원합니다.
 
 의도적으로 다루지 않는 영역:
-- 가변 깊이 재귀 그래프 탐색(`1..*` 최단경로·사이클·PageRank) — 고정 홉 관계 DAG 조인만 다룹니다.
-- 로그·메트릭 수집 파이프라인 및 대시보드 스택.
-- 서버 없는 프로세스 내 단일 샤드 임베디드 검색 — 이 용도는 [Wimble](https://github.com/tiger3p/wimble)을 바로 쓰시면 됩니다.
+- 가변 깊이 재귀 그래프 탐색(`1..*` 최단경로, 사이클, PageRank). Burnish는 고정 홉 관계 DAG 조인만 다룹니다.
+- 로그·메트릭 수집 파이프라인과 대시보드 스택.
+- 서버 없는 프로세스 내 단일 샤드 임베디드 검색. 이 용도는 [Wimble](https://github.com/tiger3p/wimble)을 바로 사용하시면 됩니다.
 
 ---
 
-## 일관성 및 내구성 모델
+## 일관성과 저장 구조
 
-- **Multi-Raft 합의**: 각 노드가 `Meta-Raft`(토폴로지·컬렉션·스키마·IAM)와 샤드별 `Shard-Raft` 그룹을 하나의 세그먼트 `SharedWal` 위에서 구동합니다.
-- **HLC 스냅샷 격리**: 쿼리는 `"nrt"`(비블로킹 Closed Timestamp 읽기), `"fresh"`(리더 최신 HLC 배리어), `{"at_least": ...}`(Read-Your-Writes 토큰) 중 선택하며, 어휘 통계·벡터·관계·집계·커서 페이징이 모두 단일 시점에서 일관되게 실행됩니다.
-- **단일 정본(Single-SSOT) 저장 & 빠른 재시작**: 원문은 `BodyStore`(`BRBODY02`, 선택적 XChaCha20-Poly1305 저장 암호화)에만 1회 저장하고 Wimble 세그먼트 중복 저장을 제거했습니다. `BRIMAGE7` 체크포인트로 빠르게 Warm Restart하며 비정상 종료 시 WAL을 재생합니다.
-- **온라인 탄력성 & 오류 격리**: 온라인 샤드 분할/병합, 대량 적재 시 $O(N^2)$ HNSW 재구축을 막는 4:1 기하 LSM 벡터 컴팩션, 그리고 잘못된 단건 문서 입력을 샤드 펜싱 없이 HTTP `400`으로 격리합니다.
+- **Multi-Raft 합의**: 각 노드가 `Meta-Raft`(토폴로지, 컬렉션, 스키마, IAM)와 샤드별 `Shard-Raft` 그룹을 하나의 세그먼트 `SharedWal` 위에서 구동합니다.
+- **HLC 스냅샷 격리**: 쿼리는 `"nrt"`(Closed Timestamp 읽기), `"fresh"`(리더 최신 HLC 배리어), `{"at_least": ...}`(Read-Your-Writes 토큰) 중 선택하며, 어휘 통계, 벡터, 관계, 집계, 커서 페이징이 모두 단일 시점에서 일관되게 실행됩니다.
+- **단일 저장과 빠른 재시작**: 원문은 `BodyStore`(`BRBODY02`, 선택적 XChaCha20-Poly1305 저장 암호화)에만 한 번 저장하고 Wimble 세그먼트 중복 저장을 줄였습니다. `BRIMAGE7` 체크포인트로 Warm Restart하며 비정상 종료 시 WAL을 재생합니다.
+- **온라인 탄력성과 오류 격리**: 온라인 샤드 분할/병합, 대량 적재 시 4:1 기하 LSM 밀집 벡터 컴팩션, 잘못된 단건 입력을 샤드 잠김 없이 HTTP `400`으로 거절하는 격리 경로를 포함합니다.
 
 ---
 
@@ -106,9 +106,9 @@ docker run --rm -p 8080:8080 \
   burnish:latest
 ```
 
-브라우저에서 **`http://127.0.0.1:8080/`**을 열고 `admin` / `ChangeMe!2026`으로 로그인하면 바로 쓸 수 있습니다.
+브라우저에서 **`http://127.0.0.1:8080/`**을 열고 `admin` / `ChangeMe!2026`으로 로그인하면 바로 사용해 볼 수 있습니다.
 
-*(옵션 `bmo-ko` 한국어 형태소 모델 번들을 빼고 가벼운 이미지를 만들려면: `docker build --build-arg WITH_BMO_KO=false -t burnish:latest .`)*
+*(옵션 `bmo-ko` 한국어 형태소 모델을 빼고 더 가벼운 이미지를 만들려면: `docker build --build-arg WITH_BMO_KO=false -t burnish:latest .`)*
 
 ### 2. 3노드 HA Multi-Raft 클러스터
 
@@ -116,7 +116,7 @@ docker run --rm -p 8080:8080 \
 BURNISH_ADMIN_PASSWORD='ChangeMe!2026' docker compose up -d --build
 ```
 
-### 3. 컬렉션 생성 · 색인 · 원자적 `PATCH inc` · 검색
+### 3. 컬렉션 생성 · 색인 · 원자적 증감 · 검색
 
 ```sh
 # 로그인 후 토큰 발급
@@ -141,7 +141,7 @@ curl -sS -X PUT http://127.0.0.1:8080/v1/entities/articles/a1 \
   -H 'content-type: application/json' \
   -d '{"fields":{"title":"Distributed Multi-Raft search in Zig","views":10}}'
 
-# 원자적 숫자 증감 (COW ValueImage 경로 — 본문 재토큰화 0)
+# 원자적 숫자 증감 (컬럼 전용 COW ValueImage 경로)
 curl -sS -X PATCH http://127.0.0.1:8080/v1/entities/articles/a1 \
   -H "authorization: Bearer ${TOKEN}" \
   -H 'content-type: application/json' \
@@ -161,16 +161,16 @@ curl -sS -X POST http://127.0.0.1:8080/v1/search \
 | 분류 | 저장소 포함 구성 |
 | --- | --- |
 | **클라이언트 SDK · 바인딩** | 네이티브 TLS Zig SDK(`src/client.zig`), C ABI(`libburnish_client`, [`include/burnish_client.h`](include/burnish_client.h)), [Python](bindings/python/), [TypeScript](bindings/typescript/) |
-| **게이트웨이 · AI 도구** | 독립 REST/JSON 게이트웨이(`burnish-http`), 내장 React/TS Admin Console(`ui/`), MCP 서버([`tools/mcp/`](tools/mcp/)) |
+| **게이트웨이 · 도구** | 독립 REST/JSON 게이트웨이(`burnish-http`), 내장 React/TS Admin Console(`ui/`), MCP 서버([`tools/mcp/`](tools/mcp/)) |
 | **플러그인 ABI** | 인-엔진 C ABI v1 쿼리/리랭커 플러그인([`include/burnish_plugin.h`](include/burnish_plugin.h)), C ABI v1 외부 토크나이저 플러그인([`include/wimble_tokenizer_plugin.h`](include/wimble_tokenizer_plugin.h)), 옵션 한국어 `bmo-ko` 플러그인([`plugins/bmo-ko/`](plugins/bmo-ko/)) |
 | **배포 매니페스트** | [`Dockerfile`](Dockerfile), 3노드 [`docker-compose.yml`](docker-compose.yml), Kubernetes Helm 차트([`deploy/helm/burnish/`](deploy/helm/burnish/)), systemd 유닛([`deploy/systemd/`](deploy/systemd/)) |
 
 ---
 
-## 현재 한계 (`v0.1.0`)
+## 현재 범위와 한계 (`v0.1.0`)
 
 - **포맷·API 변경 가능성**: `v1.0.0` 전까지는 온디스크 포맷(`BRWAL`, `BRBODY`, `BRIMAGE`, `BRCSR`), 와이어 프레임, HTTP/DSL 스펙이 바뀔 수 있습니다.
-- **초대규모 실전 검증**: 단일 노드, 루프백 다노드, 결정론적 Raft 시뮬레이션(`test-raft-dst`), 위키·관계·벡터 벤치마크는 지속적으로 검증하지만, 대규모 물리 LAN 클러스터와 1억 건 이상 디스크 I/O 구간은 현장 경험이 더 필요합니다.
+- **대규모 실전 검증**: 단일 노드, 루프백 다노드, 결정론적 Raft 시뮬레이션(`test-raft-dst`), 위키·관계·벡터 벤치마크는 지속적으로 검증하고 있지만([`docs/benchmarks.ko.md`](docs/benchmarks.ko.md)), 물리적으로 분리된 대규모 LAN 클러스터와 1억 건 이상 디스크 I/O 구간은 현장 경험이 더 필요합니다.
 - **빌드 요구사항**: **Zig `0.17.1`**([`mise.toml`](mise.toml))과 **OpenSSL 3**가 필요합니다.
 
 ---
@@ -187,13 +187,16 @@ zig build test-raft-dst -Dseeds=100 -Dhost-seeds=32
 
 ---
 
-## 문서
+## 문서와 벤치마크
 
-- [`ARCHITECTURE.md`](ARCHITECTURE.md) — 시스템 계층, Multi-Raft/HLC, Wimble 통합, 디렉토리 맵
-- [`docs/QUICKSTART.md`](docs/QUICKSTART.md) · [`docs/RUN.md`](docs/RUN.md) — 클러스터 기동, `burnish.yaml`, TLS, IAM, 백업, 암호화, 메트릭
-- [`docs/design/query-dsl.md`](docs/design/query-dsl.md) — Query DSL v2 (전문·벡터·하이브리드·관계 조인·스코어링·집계)
+- [`docs/benchmarks.ko.md`](docs/benchmarks.ko.md) ([English](docs/benchmarks.md)): 전문 검색, 동적 관계 조인, Multi-Raft, 벡터, 집계 실측과 뒤처지는 구간, 아직 측정하지 못한 범위
+- [`ARCHITECTURE.md`](ARCHITECTURE.md): 시스템 계층, Multi-Raft/HLC, Wimble 통합, 디렉토리 맵
+- [`docs/QUICKSTART.md`](docs/QUICKSTART.md) · [`docs/RUN.md`](docs/RUN.md): 클러스터 기동, `burnish.yaml`, TLS, IAM, 백업, 암호화, 메트릭
+- [`docs/design/query-dsl.md`](docs/design/query-dsl.md): Query DSL v2 (전문·벡터·하이브리드·관계 조인·스코어링·집계)
 - [`docs/architecture/multiraft.md`](docs/architecture/multiraft.md) · [`docs/contracts/client.md`](docs/contracts/client.md)
 - [`CHANGELOG.md`](CHANGELOG.md) · [`CONTRIBUTING.md`](CONTRIBUTING.md) · [`SECURITY.md`](SECURITY.md)
+
+피드백, 이슈 제보, PR 모두 환영합니다. [`CONTRIBUTING.md`](CONTRIBUTING.md)를 참고해 주세요.
 
 ---
 
@@ -202,6 +205,6 @@ zig build test-raft-dst -Dseeds=100 -Dhost-seeds=32
 클라이언트/서버 아키텍처 경계와 동일한 이중 라이선스를 적용하며, 역참조 금지는 `src/product/architecture_guard_test.zig`로 자동 검증합니다.
 
 - **MIT**: `src/runtime/`, `src/protocol/`, `src/net/`, `src/sdk/`, `src/client.zig`, `src/c_client/`, `include/`, `bindings/`, `plugins/bmo-ko/` 및 외부 [`tiger3p/wimble`](https://github.com/tiger3p/wimble) 커널
-- **PolyForm-Shield-1.0.0**: `src/product/`, `src/cli/`, `src/http_gateway/`, `ui/` (내부 서비스 및 자사 SaaS 백엔드 용도로는 규모 제한 없이 무료; Burnish 자체를 경쟁 DBaaS/검색 제품으로 판매할 때만 별도 상용 라이선스 필요)
+- **PolyForm-Shield-1.0.0**: `src/product/`, `src/cli/`, `src/http_gateway/`, `ui/` (내부 서비스 및 자사 SaaS 백엔드 용도로는 규모 제한 없이 무료이며, Burnish 자체를 경쟁 DBaaS/검색 제품으로 판매할 때만 별도 상용 라이선스가 필요합니다)
 
-상세 내용은 [`LICENSING.md`](LICENSING.md), [`LICENSE`](LICENSE), [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md)를 참고하세요.
+상세 내용은 [`LICENSING.md`](LICENSING.md), [`LICENSE`](LICENSE), [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md)를 참고해 주세요.

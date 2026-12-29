@@ -2,7 +2,7 @@
 
 문서 ID: `CONTRACT-CLIENT` · 층위: 협업 계약
 
-소유 범위: 외부 접속·호출의 수명, 인증 주체, 라우팅, 결과와 재접속. 선행 정의는 [제품 요구](../product/requirements.md), [메시지 수명](communication.md), [변경](mutation.md), [검색](query.md), [집합 적재](ingestion.md)다. bytes는 [클라이언트 프로토콜](../design/client-protocol.md), 메모리·진행은 [클라이언트 정책](../policies/client-flow.md), 호출 API는 [Zig SDK](../design/zig-sdk.md)가 정의한다.
+소유 범위: 외부 접속·호출의 수명, 인증 주체, 라우팅, 결과와 재접속. 선행 정의는 [제품 요구](../product/requirements.md)다. bytes는 [클라이언트 프로토콜](../design/client-protocol.md), 호출 API는 [Zig SDK](../design/zig-sdk.md)가 정의한다.
 
 ## 접속과 작업
 
@@ -55,7 +55,7 @@ OpenCall 이전에는 client가 입력을 소유한다. 서버의 Ready 이전�
 
 End의 상태는 `Applied`, `Rejected`, `Observed`, `NotAccepted`, `ObservationFailed`로 구분한다. Applied/Rejected는 변경 계약의 원래 내구 결과다. Observed는 검색·상태 조회 등 method의 완결 결과다. NotAccepted는 해당 관측 경계에서 새 실행을 인수하지 않았음을 뜻하며, **같은 RequestKey가 과거에 실행되지 않았다는 뜻은 아니다**. ObservationFailed는 timeout·접속/coverage 상실·취소 등이며 내구 거절로 변환하지 않는다.
 
-SDK는 transport 오류와 typed operation 결과를 분리한다. 송신 시작 후 내구 결과를 받지 못한 변경은 `OutcomeUnknown(RequestKey)`로 반환한다. 같은 key·같은 원본으로 재관측하거나 LookupRequest를 사용한다. 결과 부재만으로 폐기를 단정하지 않으며 기존 [해소 계약](../design/request-resolution.md)을 따른다. LookupRequest는 RequestKey·digest와 **원래 변경 입력 전체**를 관측 proof로 제공한다. 서버는 그 입력에서 kind 권한과 정규 digest를 확인한 뒤 기존 결과만 조회하며 새 변경을 실행하지 않는다. 현재 terminal record는 source kind를 독립 저장하지 않으므로, client가 선언한 kind와 digest만 받아 권한을 승인하지 않는다. SDK의 보관 입력 또는 앱의 원본을 재사용한다. 큰 입력의 재조회에는 입력 bytes/hash 비용이 남으며 정상 성공 경로에는 추가하지 않는다.
+SDK는 transport 오류와 typed operation 결과를 분리한다. 송신 시작 후 내구 결과를 받지 못한 변경은 `OutcomeUnknown(RequestKey)`로 반환한다. 같은 key·같은 원본으로 재관측하거나 LookupRequest를 사용한다. 결과 부재만으로 폐기를 단정하지 않으며 기존 요청 해소 규칙을 따른다. LookupRequest는 RequestKey·digest와 **원래 변경 입력 전체**를 관측 proof로 제공한다. 서버는 그 입력에서 kind 권한과 정규 digest를 확인한 뒤 기존 결과만 조회하며 새 변경을 실행하지 않는다. 현재 terminal record는 source kind를 독립 저장하지 않으므로, client가 선언한 kind와 digest만 받아 권한을 승인하지 않는다. SDK의 보관 입력 또는 앱의 원본을 재사용한다. 큰 입력의 재조회에는 입력 bytes/hash 비용이 남으며 정상 성공 경로에는 추가하지 않는다.
 
 검색의 중간 hit는 provisional이다. End 성공에 E·cut·exact count/집계 완결·page binding이 있어야 검색 결과로 채택한다. 실제 실행이 끝나기 전 확정 TopK를 stream한다는 보장을 만들지 않는다. wire chunk는 결과 전송 크기를 줄이며 검색 알고리즘의 전체 모집단 계산을 없애지 않는다.
 
@@ -77,7 +77,7 @@ SDK는 전송 불확실 변경을 자동 재시도하더라도 key/digest를 유
 
 ## 도메인 관리 권한과 관측
 
-Schema 관리 호출은 명시적 도메인 관리 credential로만 허용한다. 일반 엔티티 권한은 관리 권한을 포함하지 않는다. BeginSchema 성공 영수증은 내구 task 등록이며, 새 검색 정의의 공개는 H 준비와 W 활성화 뒤에 이루어진다. GetSchema는 같은 TaskId의 상태 또는 활성화/중단 완료를 관측한다. 호출자 연결 종료·deadline은 내구 작업의 취소가 아니다. CancelSchema는 journal에서 activation과 순서가 결정되는 별도 명령이다. 이미 활성화한 변경을 취소 응답으로 되돌리지 않는다. 상세 상태는 [제어 계약](control.md)이 소유한다.
+Schema 관리 호출은 명시적 도메인 관리 credential로만 허용한다. 일반 엔티티 권한은 관리 권한을 포함하지 않는다. BeginSchema 성공 영수증은 내구 task 등록이며, 새 검색 정의의 공개는 H 준비와 W 활성화 뒤에 이루어진다. GetSchema는 같은 TaskId의 상태 또는 활성화/중단 완료를 관측한다. 호출자 연결 종료·deadline은 내구 작업의 취소가 아니다. CancelSchema는 journal에서 activation과 순서가 결정되는 별도 명령이다. 이미 활성화한 변경을 취소 응답으로 되돌리지 않는다. 상세 상태는 서버 스키마 제어 경로(`src/product/cluster/`)가 소유한다.
 
 관리 호출의 task 존재·중복·취소 판정은 안전한 journal ReadIndex와 수신 노드의 해당 위치 적용 뒤에 시작한다. 다른 서버에서 이미 접수한 task를 뒤처진 로컬 catalog만 보고 missing으로 반환하지 않는다. 완료 대기는 이 첫 확인 이후 task 적용 통지로 진행한다. 이 관리 읽기의 quorum 경계는 기본 NRT 검색에 추가되지 않는다.
 
