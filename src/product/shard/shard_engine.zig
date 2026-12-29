@@ -815,7 +815,10 @@ pub fn commitStagedSnapshotIntoShardDir(
 ) !void {
     var head_buf: [64]u8 = undefined;
     const head_name = std.fmt.bufPrint(&head_buf, "restart-{d}", .{shard_id}) catch unreachable;
-    dst_dir.deleteFile(io, head_name) catch {};
+    dst_dir.deleteFile(io, head_name) catch |err| switch (err) {
+        error.FileNotFound => {},
+        else => return err,
+    };
 
     var installed_parts: std.AutoHashMapUnmanaged(u32, void) = .empty;
     defer installed_parts.deinit(a);

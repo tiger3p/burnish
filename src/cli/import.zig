@@ -937,7 +937,7 @@ pub fn runImport(
                         if (it.status == .applied) continue;
                         if (f.rejected_samples.items.len >= max_rejected_samples) break;
                         var rej_name: ?[]const u8 = null;
-                        if (it.outcome(f.domain) catch null) |oc| {
+                        if (try it.outcome(f.domain)) |oc| {
                             if (oc == .rejected) rej_name = @tagName(oc.rejected);
                         }
                         try f.rejected_samples.append(f.a, .{

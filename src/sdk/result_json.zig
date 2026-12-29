@@ -717,7 +717,7 @@ pub fn writeIngestProgress(w: *std.Io.Writer, p: wire.ingestion.Progress, domain
             try w.print("{{\"ordinal\":{d},\"status\":", .{it.ordinal});
             try writeJsonString(w, @tagName(it.status));
             if (it.version) |v| try w.print(",\"version\":{d}", .{v});
-            if (it.outcome(domain) catch null) |oc| {
+            if (try it.outcome(domain)) |oc| {
                 switch (oc) {
                     .applied => |ap| {
                         try w.writeAll(",\"incarnation\":");

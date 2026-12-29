@@ -98,8 +98,16 @@ const ShardApplyJob = struct {
                         if (shard_codec.isSchemaChangePayload(p.bytes())) {
                             if (worker.retainSchema()) |ws| {
                                 defer ws.release();
-                                cluster_control.replaceSchema(node, ws) catch {};
-                            } else |_| {}
+                                cluster_control.replaceSchema(node, ws) catch |serr| {
+                                    std.log.err("ClusterNode ShardApplyJob replaceSchema shard={d} err={s}; scheduling reconcile", .{ worker.shard_id, @errorName(serr) });
+                                    node.install.meta_reconcile_needed.store(true, .release);
+                                    node.scheduleReconcileLocalShards();
+                                };
+                            } else |serr| {
+                                std.log.err("ClusterNode ShardApplyJob retainSchema shard={d} err={s}; scheduling reconcile", .{ worker.shard_id, @errorName(serr) });
+                                node.install.meta_reconcile_needed.store(true, .release);
+                                node.scheduleReconcileLocalShards();
+                            }
                         } else {
                             const under_pressure = node.disk_guard.stage() != .ok;
                             if ((under_pressure or worker.metricSnapshot().live_docs == 0) and shard_state.batchContainsTtlReap(p.bytes())) {
@@ -184,10 +192,11 @@ const ShardApplyJob = struct {
                     cluster_ingest.markOpenIngestSessionsFrozenAborted(node);
                 }
                 if (saw_schema_rej) {
-                    if (worker.retainSchema()) |ws| {
-                        defer ws.release();
-                        cluster_ingest.failOpenIngestSessionsForKind(node, ws.kind);
-                    } else |_| {}
+                    var kind_buf: [256]u8 = undefined;
+                    const kind_len = worker.copyKindName(&kind_buf);
+                    if (kind_len != 0) {
+                        cluster_ingest.failOpenIngestSessionsForKind(node, kind_buf[0..kind_len]);
+                    }
                 }
             }
         }
@@ -251,6 +260,7 @@ pub fn checkpointAllLocalShardsInner(self: *ClusterNode, wait_drain: bool) !void
         }
     }
 
+    var meta_first_err: ?anyerror = null;
     if (meta_snap_bytes) |snap_bytes| {
         defer if (self.cipher_handle != null) std.crypto.secureZero(u8, snap_bytes);
         self.writeMetaCheckpointAtomic(snap_bytes, meta_idx) catch |err| {
@@ -272,18 +282,34 @@ pub fn checkpointAllLocalShardsInner(self: *ClusterNode, wait_drain: bool) !void
                         .term = meta_term,
                         .configuration = cfg_mut,
                         .manifest = digest,
-                    }) catch 0;
+                    }) catch |err| blk_mc: {
+                        if (err == error.NoSpaceLeft or err == error.JournalSpaceExhausted) self.disk_guard.tripEnospc();
+                        std.log.warn("ClusterNode meta compactGroup failed: {s}", .{@errorName(err)});
+                        if (meta_first_err == null) meta_first_err = err;
+                        break :blk_mc 0;
+                    };
                     if (meta_unlinked != 0) _ = self.wal_unlinked_count.fetchAdd(meta_unlinked, .monotonic);
-                } else |_| {}
+                } else |err| {
+                    std.log.warn("ClusterNode meta config clone failed: {s}", .{@errorName(err)});
+                    if (meta_first_err == null) meta_first_err = err;
+                }
             } else {
-                self.raft_host.refreshGroupHardState(t.meta_group) catch {};
+                self.raft_host.refreshGroupHardState(t.meta_group) catch |err| {
+                    if (err == error.NoSpaceLeft or err == error.JournalSpaceExhausted) self.disk_guard.tripEnospc();
+                    std.log.warn("ClusterNode meta refreshGroupHardState failed: {s}", .{@errorName(err)});
+                    if (meta_first_err == null) meta_first_err = err;
+                };
             }
         }
         self.raft_lock.unlock(self.io);
     } else {
         self.raft_lock.lockUncancelable(self.io);
         if (self.raft_host.groups.contains(t.meta_group)) {
-            self.raft_host.refreshGroupHardState(t.meta_group) catch {};
+            self.raft_host.refreshGroupHardState(t.meta_group) catch |err| {
+                if (err == error.NoSpaceLeft or err == error.JournalSpaceExhausted) self.disk_guard.tripEnospc();
+                std.log.warn("ClusterNode meta refreshGroupHardState failed: {s}", .{@errorName(err)});
+                if (meta_first_err == null) meta_first_err = err;
+            };
         }
         self.raft_lock.unlock(self.io);
     }
@@ -403,11 +429,17 @@ pub fn checkpointAllLocalShardsInner(self: *ClusterNode, wait_drain: bool) !void
     // pressure or graceful shutdown roll & unlink a fully-compacted active segment (`ZS-443`).
     const force_roll = self.disk_guard.stage() != .ok or self.stopping.load(.acquire);
     self.raft_lock.lockUncancelable(self.io);
-    const reclaimed = self.raft_host.reclaimWalSegments(force_roll) catch 0;
+    const reclaimed = self.raft_host.reclaimWalSegments(force_roll) catch |err| blk_rec: {
+        if (err == error.NoSpaceLeft or err == error.JournalSpaceExhausted) self.disk_guard.tripEnospc();
+        std.log.warn("ClusterNode reclaimWalSegments failed: {s}", .{@errorName(err)});
+        if (first_err == null) first_err = err;
+        break :blk_rec 0;
+    };
     self.raft_lock.unlock(self.io);
     if (reclaimed != 0) _ = self.wal_unlinked_count.fetchAdd(reclaimed, .monotonic);
     _ = self.disk_guard.refresh();
     if (first_err) |e| return e;
+    if (meta_first_err) |e| return e;
 }
 
 pub fn waitAllShardsApplyIdle(self: *ClusterNode) void {
@@ -794,14 +826,60 @@ pub fn raftLoop(self: *ClusterNode) void {
                 if (self.raft_host.wal.rotateActiveKey()) |rotated| {
                     self.wal_key_rotate_pending.store(false, .release);
                     if (rotated) self.raft_cond.broadcast(self.io);
-                } else |_| {}
+                } else |err| {
+                    std.log.err("ClusterNode SharedWal rotateActiveKey failed: {s}", .{@errorName(err)});
+                    if (err == error.NoSpaceLeft or err == error.JournalSpaceExhausted) {
+                        self.disk_guard.tripEnospc();
+                        wal_enospc_active = true;
+                        wal_enospc_backoff_until = now2 + 200 * std.time.ns_per_ms;
+                    } else {
+                        self.failure = err;
+                        self.failed_atomic.store(true, .release);
+                        var wit_r = self.inflight_waiters.valueIterator();
+                        while (wit_r.next()) |pp| {
+                            failProposal(self.io, pp.*, err);
+                            pp.*.release(self.allocator);
+                        }
+                        self.inflight_waiters.clearRetainingCapacity();
+                        self.raft_lock.unlock(self.io);
+                        for (inbound_batch.items) |rf| self.allocator.free(rf.bytes);
+                        inbound_batch.deinit(self.allocator);
+                        for (prop_batch.items) |pp| {
+                            failProposal(self.io, pp, err);
+                            pp.release(self.allocator);
+                        }
+                        prop_batch.deinit(self.allocator);
+                        for (local_rev_batch.items) |lr| lr.deinit(self.allocator);
+                        reverse_coordinator.subInflight(self, local_rev_batch.items.len);
+                        local_rev_batch.deinit(self.allocator);
+                        reverse_coordinator.dropOutboundRemoteRevs(self, &remote_revs);
+                        self.stop();
+                        return;
+                    }
+                }
             }
             for (inbound_batch.items) |rf| {
                 defer self.allocator.free(rf.bytes);
                 if (frame.decode(self.allocator, rf.bytes, peer_rpc.max_frame_bytes)) |decoded_val| {
                     var dec = decoded_val;
                     defer dec.deinit();
-                    self.raft_host.deliver(dec.message) catch {};
+                    self.raft_host.deliver(dec.message) catch |err| {
+                        if (err != error.UnknownGroup) {
+                            if (err == error.NoSpaceLeft or err == error.JournalSpaceExhausted) {
+                                self.disk_guard.tripEnospc();
+                            }
+                            std.log.warn("ClusterNode raft_host.deliver group={d} err={s}", .{ dec.message.group, @errorName(err) });
+                            if (self.raft_host.groups.get(dec.message.group)) |slot| {
+                                if (slot.core.faulted) {
+                                    if (dec.message.group != t.meta_group) {
+                                        if (self.local_shards.get(raft_host.groupScope(dec.message.group))) |w| {
+                                            w.recordApplyFailure(err);
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    };
                 } else |_| {}
             }
             inbound_batch.deinit(self.allocator);
@@ -947,7 +1025,11 @@ pub fn raftLoop(self: *ClusterNode) void {
             // 2b. On-demand Raft `ReadIndex` quorum heartbeats for waiting `.fresh` readers (`ZS-446`).
             for (read_fence_batch.items) |rf| {
                 if (rf.min_ts != 0) _ = self.raft_host.clock.observeCommitted(rf.min_ts) catch {};
-                _ = self.raft_host.requestReadFence(raft_host.shardGroup(rf.shard_id)) catch false;
+                _ = self.raft_host.requestReadFence(raft_host.shardGroup(rf.shard_id)) catch |err| blk_rf: {
+                    if (err == error.NoSpaceLeft or err == error.JournalSpaceExhausted) self.disk_guard.tripEnospc();
+                    std.log.warn("ClusterNode requestReadFence shard={d} err={s}", .{ rf.shard_id, @errorName(err) });
+                    break :blk_rf false;
+                };
             }
             read_fence_batch.clearRetainingCapacity();
 
@@ -973,7 +1055,18 @@ pub fn raftLoop(self: *ClusterNode) void {
             // 3. Periodic tick wheel (heartbeats, elections, idle shard `closed_ts` advance).
             if (now2 >= next_tick) {
                 tick_seq += 1;
-                self.raft_host.tickAll(tick_seq, prng.random().int(u64)) catch {};
+                self.raft_host.tickAll(tick_seq, prng.random().int(u64)) catch |err| {
+                    if (err == error.NoSpaceLeft or err == error.JournalSpaceExhausted) self.disk_guard.tripEnospc();
+                    std.log.warn("ClusterNode raft_host.tickAll err={s}", .{@errorName(err)});
+                    var fit = self.raft_host.groups.iterator();
+                    while (fit.next()) |gkv| {
+                        if (gkv.value_ptr.*.core.faulted and gkv.key_ptr.* != t.meta_group) {
+                            if (self.local_shards.get(raft_host.groupScope(gkv.key_ptr.*))) |fw| {
+                                fw.recordApplyFailure(err);
+                            }
+                        }
+                    }
+                };
                 next_tick = now2 + tick_ns;
                 if (tick_seq % 20 == 0 and (!self.raft_host.groups.contains(t.meta_group) or self.install.boot_unmounted_wal.count() != 0 or !self.install.boot_layout_reconciled.load(.acquire))) {
                     trigger_reconcile = true;
@@ -1084,23 +1177,28 @@ pub fn raftLoop(self: *ClusterNode) void {
         std.mem.swap(std.ArrayList(raft_host.PendingInstall), &pending_installs, &self.raft_host.pending_installs);
 
         // 6a. Fail any `inflight_waiters` whose group stepped down or advanced term before `drainCommittedLocked`.
-        if (self.inflight_waiters.count() != 0) {
-            var stale_keys: std.ArrayList(WaitKey) = .empty;
-            defer stale_keys.deinit(self.allocator);
+        //     Uses zero-allocation stack batches so OOM never leaves deposed-leader waiters hanging.
+        while (self.inflight_waiters.count() != 0) {
+            var stale_batch: [64]WaitKey = undefined;
+            var stale_n: usize = 0;
             var wit = self.inflight_waiters.iterator();
             while (wit.next()) |kv| {
                 const slot = self.raft_host.groups.get(kv.key_ptr.group);
                 const still_same_leader = if (slot) |s| (s.core.role == .leader and s.core.hard.term == kv.value_ptr.*.term) else false;
                 if (!still_same_leader) {
-                    stale_keys.append(self.allocator, kv.key_ptr.*) catch {};
+                    stale_batch[stale_n] = kv.key_ptr.*;
+                    stale_n += 1;
+                    if (stale_n == stale_batch.len) break;
                 }
             }
-            for (stale_keys.items) |wk| {
+            if (stale_n == 0) break;
+            for (stale_batch[0..stale_n]) |wk| {
                 if (self.inflight_waiters.fetchRemove(wk)) |kv| {
                     failProposal(self.io, kv.value, error.NotLeader);
                     kv.value.release(self.allocator);
                 }
             }
+            if (stale_n < stale_batch.len) break;
         }
 
         reverse_coordinator.scrubStaleLocalRevsLocked(self, &remote_revs);
@@ -1112,7 +1210,40 @@ pub fn raftLoop(self: *ClusterNode) void {
         var mismatched_local_revs: std.ArrayList(reverse_coordinator.TrackedLocalRevWithShard) = .empty;
         defer mismatched_local_revs.deinit(self.allocator);
         self.drainCommittedLocked(&ready_waiters, &to_schedule, &mismatched_local_revs) catch |err| {
-            std.log.warn("ClusterNode drainCommittedLocked err={s}", .{@errorName(err)});
+            const head_is_meta = self.raft_host.committed.items.len != 0 and self.raft_host.committed.items[0].group == t.meta_group;
+            if (head_is_meta and err != error.OutOfMemory) {
+                std.log.err("ClusterNode FATAL Meta-Raft apply error={s}; stopping node to prevent head-of-line livelock", .{@errorName(err)});
+                self.failure = err;
+                self.failed_atomic.store(true, .release);
+                var wit_f = self.inflight_waiters.valueIterator();
+                while (wit_f.next()) |pp| {
+                    failProposal(self.io, pp.*, err);
+                    pp.*.release(self.allocator);
+                }
+                self.inflight_waiters.clearRetainingCapacity();
+                for (ready_waiters.items) |pp| {
+                    failProposal(self.io, pp, err);
+                    pp.release(self.allocator);
+                }
+                ready_waiters.deinit(self.allocator);
+                for (to_schedule.items) |sw| self.releaseShardWorkerDeferred(sw);
+                to_schedule.deinit(self.allocator);
+                for (out_msgs.items) |*om| om.deinit();
+                out_msgs.deinit(self.allocator);
+                for (pending_installs.items) |*pi| pi.deinit(self.allocator);
+                pending_installs.deinit(self.allocator);
+                for (mismatched_local_revs.items) |mm| {
+                    mm.payload.release();
+                    if (mm.target_kind) |tk| self.allocator.free(tk);
+                }
+                reverse_coordinator.subInflight(self, mismatched_local_revs.items.len);
+                mismatched_local_revs.clearRetainingCapacity();
+                self.raft_lock.unlock(self.io);
+                reverse_coordinator.dropOutboundRemoteRevs(self, &remote_revs);
+                self.stop();
+                return;
+            }
+            std.log.warn("ClusterNode drainCommittedLocked transient err={s}", .{@errorName(err)});
         };
         reverse_coordinator.rerouteMismatchedLocalRevs(self, mismatched_local_revs.items, &remote_revs);
 
@@ -1132,11 +1263,7 @@ pub fn raftLoop(self: *ClusterNode) void {
                 const sid = raft_host.groupScope(gid);
                 self.leader_lock.lockUncancelable(self.io);
                 if (slot.core.leader != 0) {
-                    const prev_t = self.shard_leader_terms.get(sid) orelse 0;
-                    if (slot.core.hard.term >= prev_t) {
-                        self.shard_leaders.put(self.allocator, sid, slot.core.leader) catch {};
-                        self.shard_leader_terms.put(self.allocator, sid, slot.core.hard.term) catch {};
-                    }
+                    self.recordShardLeaderHintLocked(sid, slot.core.leader, slot.core.hard.term);
                 }
                 for (self.route_cache.items) |*re| {
                     if (re.shard_id == sid) {
@@ -1229,6 +1356,9 @@ pub fn raftLoop(self: *ClusterNode) void {
             }
         }
 
+        if (self.route_cache_dirty.load(.acquire)) {
+            self.refreshRouteCacheLocked();
+        }
         if (self.draining.load(.acquire)) {
             self.raft_cond.broadcast(self.io);
         }
@@ -1292,7 +1422,7 @@ pub fn raftLoop(self: *ClusterNode) void {
         if (trigger_reconcile or self.install.meta_reconcile_needed.swap(false, .acq_rel)) {
             self.scheduleReconcileLocalShards();
         }
-        if (wake_ttl_reaper) {
+        if (wake_ttl_reaper or self.ttl.wakeup_requested.load(.acquire)) {
             self.notifyTtlReaper();
         }
         if (self.retired.reap_needed.load(.acquire)) {
@@ -1454,7 +1584,13 @@ const IdleBulkFlushJob = struct {
         }
         if (n.stopping.load(.acquire)) return;
         w.flushPendingBulkAndPrewarm() catch |err| {
-            std.log.warn("ClusterNode IdleBulkFlushJob shard={d} err={s}", .{ w.shard_id, @errorName(err) });
+            if (err != error.TopologyFrozen) {
+                if (err == error.NoSpaceLeft or err == error.JournalSpaceExhausted) {
+                    n.disk_guard.tripEnospc();
+                }
+                w.recordApplyFailure(err);
+                std.log.err("ClusterNode IdleBulkFlushJob shard={d} FATAL err={s}; fencing shard", .{ w.shard_id, @errorName(err) });
+            }
         };
         n.router.observeClosed(w.shard_id, w.currentClosedTs()) catch {};
     }
@@ -1475,7 +1611,11 @@ const OnlineCompactJob = struct {
             node.releaseShardWorkerDeferred(worker);
             node.tasks.endAsyncJob(node.io);
         }
-        worker.compactPartsOnline();
+        worker.compactPartsOnline() catch |err| {
+            if (err == error.NoSpaceLeft) node.disk_guard.tripEnospc();
+            worker.recordOnlineCompactionFailure();
+            std.log.warn("ClusterNode online compaction shard={d} failed (backing off): {s}", .{ worker.shard_id, @errorName(err) });
+        };
     }
 };
 
@@ -1651,7 +1791,11 @@ pub fn drainCommittedLocked(
                             worker.setTopologyFenced(fb.frozen);
                             worker.durable_frozen_committed.store(fb.frozen, .release);
                         }
-                    } else |_| {}
+                    } else |err| {
+                        std.log.err("ClusterNode corrupt committed BRSHDFRZ shard={d} err={s}; fencing shard", .{ sid, @errorName(err) });
+                        worker.setTopologyFenced(true);
+                        worker.recordApplyFailure(err);
+                    }
                 } else if (shard_codec.isSchemaChangePayload(p.bytes())) {
                     is_schema_entry = true;
                 }
@@ -2096,12 +2240,12 @@ pub fn submitToShardLeaderDurable(
                 // Remember this working leader & causally advance local HLC past `commit_ts`
                 // so subsequent `.fresh` reads on this node strictly observe this write!
                 self.leader_lock.lockUncancelable(self.io);
-                self.shard_leaders.put(self.allocator, shard_id, target) catch {};
+                self.recordShardLeaderHintLocked(shard_id, target, 0);
                 self.leader_lock.unlock(self.io);
-                _ = self.raft_host.clock.observeCommitted(commit_ts) catch {};
+                _ = try self.raft_host.clock.observeCommitted(commit_ts);
                 const is_local = self.isShardLocalFast(shard_id);
                 if (!is_local) {
-                    self.router.observeClosed(shard_id, commit_ts) catch {};
+                    try self.router.observeClosed(shard_id, commit_ts);
                 }
                 return commit_ts;
             } else |err| {
@@ -2116,9 +2260,7 @@ pub fn submitToShardLeaderDurable(
                 // Evict stale leader hint immediately on disconnect/failure so retries
                 // route straight to the newly elected leader!
                 self.leader_lock.lockUncancelable(self.io);
-                if (self.shard_leaders.get(shard_id)) |cur_h| {
-                    if (cur_h == target) _ = self.shard_leaders.remove(shard_id);
-                }
+                self.clearShardLeaderHintIfLocked(shard_id, target);
                 self.leader_lock.unlock(self.io);
             }
         }

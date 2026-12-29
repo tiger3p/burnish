@@ -1603,8 +1603,8 @@ const GlobalReducer = struct {
                         try state.stats_col.?.merge(&other);
                     } else {
                         // Cross-kind numeric type widening: promote both to f64 cleanly.
-                        var left_f = promoteStatsToF64(state.stats_col.?);
-                        const right_f = promoteStatsToF64(other);
+                        var left_f = try promoteStatsToF64(state.stats_col.?);
+                        const right_f = try promoteStatsToF64(other);
                         try left_f.merge(&right_f);
                         state.stats_col = left_f;
                         state.stats_kind = .f64;
@@ -3113,7 +3113,7 @@ fn scalarToF64Encoded(sc: search_values.Scalar) ?u64 {
     return core_float.encode(f);
 }
 
-fn promoteStatsToF64(col: core_stats.Collector) core_stats.Collector {
+fn promoteStatsToF64(col: core_stats.Collector) !core_stats.Collector {
     if (col.kind == .f64) return col;
     var out = core_stats.Collector{
         .kind = .f64,
@@ -3133,11 +3133,11 @@ fn promoteStatsToF64(col: core_stats.Collector) core_stats.Collector {
     };
     out.float_sum = total;
     if (col.min) |lo| {
-        const f: f64 = @floatCast(core_script.decode(col.kind, lo) catch 0);
+        const f: f64 = @floatCast(try core_script.decode(col.kind, lo));
         if (std.math.isFinite(f)) out.min = core_float.encode(f);
     }
     if (col.max) |hi| {
-        const f: f64 = @floatCast(core_script.decode(col.kind, hi) catch 0);
+        const f: f64 = @floatCast(try core_script.decode(col.kind, hi));
         if (std.math.isFinite(f)) out.max = core_float.encode(f);
     }
     return out;

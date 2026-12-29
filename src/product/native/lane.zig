@@ -260,4 +260,13 @@ pub const Lane = struct {
         try closed;
         try mem_closed;
     }
+
+    /// Teardown variant for `deinit()` paths where panicking on filesystem
+    /// cleanup errors is invalid: `Files.release()` already quarantines any
+    /// unfreed disk reservation and increments `account.namespace_failures`.
+    pub fn deinit(self: *Lane) void {
+        self.destroy() catch |err| {
+            std.log.warn("NativeLane deinit cleanup failed scope={d} err={s}", .{ self.scope, @errorName(err) });
+        };
+    }
 };

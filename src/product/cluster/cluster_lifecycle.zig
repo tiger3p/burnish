@@ -180,6 +180,7 @@ pub fn reconcileOrphanedByQueryTasks(self: *ClusterNode) void {
     defer active.deinit(self.allocator);
 
     var cur_idx: u64 = 1;
+    var any_oom = false;
     {
         self.raft_lock.lockUncancelable(self.io);
         defer self.raft_lock.unlock(self.io);
@@ -191,10 +192,13 @@ pub fn reconcileOrphanedByQueryTasks(self: *ClusterNode) void {
                 copy.kinds = &.{};
                 copy.message = "";
                 const active_member = cluster_control.isActiveClusterMemberLocked(self, tr.owner_node);
-                active.append(self.allocator, .{ .rec = copy, .member_active = active_member }) catch {};
+                active.append(self.allocator, .{ .rec = copy, .member_active = active_member }) catch {
+                    any_oom = true;
+                };
             }
         }
     }
+    if (any_oom) self.install.meta_reconcile_needed.store(true, .release);
     if (active.items.len == 0) return;
 
     for (active.items) |cand| {
@@ -204,7 +208,40 @@ pub fn reconcileOrphanedByQueryTasks(self: *ClusterNode) void {
         failed.phase = @intFromEnum(wire.lifecycle.ByQueryPhase.failed);
         failed.completed = @max(cur_idx, failed.started);
         failed.message = "coordinator_lost";
-        commitByQueryTask(self, failed) catch {};
+        commitByQueryTask(self, failed) catch |err| {
+            std.log.warn("ClusterNode orphan by-query reconcile commit failed (will retry): {s}", .{@errorName(err)});
+            self.install.meta_reconcile_needed.store(true, .release);
+        };
+    }
+}
+
+/// Retry committing a terminal by-query task record to Meta-Raft with bounded
+/// backoff while the coordinator still holds liveness (`LLIV`) so transient
+/// leader elections do not overwrite completed/cancelled results with `coordinator_lost`.
+fn commitTerminalByQueryTask(node: *ClusterNode, rec: meta_state.ByQueryTaskRecord) void {
+    var backoff_ms: u64 = 50;
+    const deadline = std.Io.Clock.awake.now(node.io).nanoseconds + @as(i96, 15 * std.time.ns_per_s);
+    while (!node.stopping.load(.acquire)) {
+        if (commitByQueryTask(node, rec)) |_| {
+            return;
+        } else |err| {
+            if (err == error.NodeStopped) return;
+            const now = std.Io.Clock.awake.now(node.io).nanoseconds;
+            if (now >= deadline) {
+                std.log.err("ClusterNode by-query terminal commit failed after retries phase={d} err={s}", .{ rec.phase, @errorName(err) });
+                node.install.meta_reconcile_needed.store(true, .release);
+                return;
+            }
+            const wait_ns: i64 = @intCast(@min(backoff_ms * std.time.ns_per_ms, @as(u64, @intCast(deadline - now))));
+            node.shutdown_lock.lockUncancelable(node.io);
+            if (!node.stopping.load(.acquire)) {
+                node.shutdown_cond.waitTimeout(node.io, &node.shutdown_lock, .{
+                    .duration = .{ .raw = .fromNanoseconds(wait_ns), .clock = .awake },
+                }) catch {};
+            }
+            node.shutdown_lock.unlock(node.io);
+            backoff_ms = @min(backoff_ms * 2, 1000);
+        }
     }
 }
 
@@ -251,6 +288,7 @@ pub fn reapExpiredLocalShardsOnce(self: *ClusterNode) ReapPassResult {
         for (leader_shards.items) |entry| self.releaseShardWorker(entry.w);
         leader_shards.deinit(self.allocator);
     }
+    var leader_oom = false;
     {
         self.raft_lock.lockUncancelable(self.io);
         defer self.raft_lock.unlock(self.io);
@@ -263,13 +301,19 @@ pub fn reapExpiredLocalShardsOnce(self: *ClusterNode) ReapPassResult {
                 const rw = w.retain();
                 leader_shards.append(self.allocator, .{ .sid = sid, .w = rw }) catch {
                     self.releaseShardWorkerDeferred(rw);
+                    leader_oom = true;
                     break;
                 };
             }
         }
     }
     if (leader_shards.items.len == 0) {
-        return .{ .reaped = 0, .hit_batch_cap = false, .drained_shard = false, .earliest_exp_ms = std.math.maxInt(u64) };
+        return .{
+            .reaped = 0,
+            .hit_batch_cap = false,
+            .drained_shard = false,
+            .earliest_exp_ms = if (leader_oom) now_ms +| 100 else std.math.maxInt(u64),
+        };
     }
 
     var total_reaped: usize = 0;
@@ -1129,13 +1173,13 @@ fn executeByQueryCoordinator(job: *AsyncByQueryJob) void {
             job.rec.phase = @intFromEnum(wire.lifecycle.ByQueryPhase.cancelled);
             job.rec.completed = nextMetaCompletionIndex(node, job.rec.started);
             job.rec.message = "cancelled";
-            commitByQueryTask(node, job.rec) catch {};
+            commitTerminalByQueryTask(node, job.rec);
             return;
         }
         job.rec.phase = @intFromEnum(wire.lifecycle.ByQueryPhase.failed);
         job.rec.completed = nextMetaCompletionIndex(node, job.rec.started);
         job.rec.message = @errorName(err);
-        commitByQueryTask(node, job.rec) catch {};
+        commitTerminalByQueryTask(node, job.rec);
         return;
     };
 
@@ -1144,7 +1188,7 @@ fn executeByQueryCoordinator(job: *AsyncByQueryJob) void {
     if (targets.items.len == 0) {
         job.rec.phase = @intFromEnum(wire.lifecycle.ByQueryPhase.completed);
         job.rec.completed = nextMetaCompletionIndex(node, job.rec.started);
-        commitByQueryTask(node, job.rec) catch {};
+        commitTerminalByQueryTask(node, job.rec);
         return;
     }
 
@@ -1153,7 +1197,7 @@ fn executeByQueryCoordinator(job: *AsyncByQueryJob) void {
         job.rec.phase = @intFromEnum(wire.lifecycle.ByQueryPhase.cancelled);
         job.rec.completed = nextMetaCompletionIndex(node, job.rec.started);
         job.rec.message = "cancelled";
-        commitByQueryTask(node, job.rec) catch {};
+        commitTerminalByQueryTask(node, job.rec);
         return;
     }
 
@@ -1183,7 +1227,7 @@ fn executeByQueryCoordinator(job: *AsyncByQueryJob) void {
             job.rec.phase = @intFromEnum(wire.lifecycle.ByQueryPhase.cancelled);
             job.rec.completed = nextMetaCompletionIndex(node, job.rec.started);
             job.rec.message = "cancelled";
-            commitByQueryTask(node, job.rec) catch {};
+            commitTerminalByQueryTask(node, job.rec);
             return;
         }
 
@@ -1290,13 +1334,13 @@ fn executeByQueryCoordinator(job: *AsyncByQueryJob) void {
                 job.rec.phase = @intFromEnum(wire.lifecycle.ByQueryPhase.cancelled);
                 job.rec.completed = nextMetaCompletionIndex(node, job.rec.started);
                 job.rec.message = "cancelled";
-                commitByQueryTask(node, job.rec) catch {};
+                commitTerminalByQueryTask(node, job.rec);
                 return;
             }
             job.rec.phase = @intFromEnum(wire.lifecycle.ByQueryPhase.failed);
             job.rec.completed = nextMetaCompletionIndex(node, job.rec.started);
             job.rec.message = @errorName(err);
-            commitByQueryTask(node, job.rec) catch {};
+            commitTerminalByQueryTask(node, job.rec);
             return;
         };
 
@@ -1311,7 +1355,7 @@ fn executeByQueryCoordinator(job: *AsyncByQueryJob) void {
             job.rec.phase = @intFromEnum(wire.lifecycle.ByQueryPhase.aborted_conflict);
             job.rec.completed = nextMetaCompletionIndex(node, job.rec.started);
             job.rec.message = "aborted on version conflict";
-            commitByQueryTask(node, job.rec) catch {};
+            commitTerminalByQueryTask(node, job.rec);
             return;
         }
 
@@ -1332,12 +1376,12 @@ fn executeByQueryCoordinator(job: *AsyncByQueryJob) void {
         const rev_ts = node.rev.last_commit_ts.load(.acquire);
         if (rev_ts > job.rec.last_write_version) job.rec.last_write_version = rev_ts;
         if (job.rec.last_write_version != 0) {
-            _ = node.raft_host.clock.observe(job.rec.last_write_version) catch {};
+            _ = node.raft_host.clock.observeCommitted(job.rec.last_write_version) catch {};
         }
     }
     job.rec.phase = @intFromEnum(wire.lifecycle.ByQueryPhase.completed);
     job.rec.completed = nextMetaCompletionIndex(node, job.rec.started);
-    commitByQueryTask(node, job.rec) catch {};
+    commitTerminalByQueryTask(node, job.rec);
 }
 
 fn waitForByQueryTerminal(
@@ -1720,7 +1764,7 @@ pub fn handleLifecycleRpc(
                 failed.phase = @intFromEnum(wire.lifecycle.ByQueryPhase.failed);
                 failed.completed = nextMetaCompletionIndex(self, rec.started);
                 failed.message = @errorName(spawn_err);
-                commitByQueryTask(self, failed) catch {};
+                commitTerminalByQueryTask(self, failed);
                 job.destroy();
                 return spawn_err;
             };
@@ -1890,11 +1934,13 @@ pub fn handleLifecycleRpc(
 
             var peer_ids: std.ArrayList(t.NodeId) = .empty;
             defer peer_ids.deinit(a);
-            cluster_control.collectAllPeerIds(self, &peer_ids) catch {};
+            try cluster_control.collectAllPeerIds(self, &peer_ids);
             for (peer_ids.items) |pid| {
                 if (self.rpc.call(pid, .shard_snapshot, "KRSY", 10 * std.time.ns_per_s)) |rep| {
                     a.free(rep);
-                } else |_| {}
+                } else |err| {
+                    std.log.warn("ClusterNode rotate_encryption_key KRSY peer={d} failed (will sync via Meta): {s}", .{ pid, @errorName(err) });
+                }
             }
 
             return gw_output.Encoded.rotateKey(out_env, .{

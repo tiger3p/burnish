@@ -962,7 +962,10 @@ pub const BackupRepo = struct {
                 ring,
                 blob_id,
                 expected_raw_len,
-            ) catch return error.CorruptBackupBlob;
+            ) catch |err| return switch (err) {
+                error.OutOfMemory => error.OutOfMemory,
+                else => error.CorruptBackupBlob,
+            };
         }
 
         const disk_len = std.math.cast(usize, exp_disk) orelse return error.CorruptBackupBlob;
@@ -1092,7 +1095,10 @@ pub const BackupRepo = struct {
         if (encrypted) {
             const ring = self.repo_ring orelse return error.MissingEncryptionKey;
             const ctx = at_rest_cipher.hashContextTag("BRBCK001-MANIFEST", &bid);
-            const inner = at_rest_cipher.decryptZseatAlloc(a, ring, ctx, payload) catch return error.CorruptBackupManifest;
+            const inner = at_rest_cipher.decryptZseatAlloc(a, ring, ctx, payload) catch |err| return switch (err) {
+                error.OutOfMemory => error.OutOfMemory,
+                else => error.CorruptBackupManifest,
+            };
             defer {
                 std.crypto.secureZero(u8, inner);
                 a.free(inner);
@@ -1239,8 +1245,11 @@ pub const BackupRepo = struct {
                 if (std.mem.eql(u8, prev.kind, se.kind)) return error.CorruptBackupManifest;
             }
             if (native_env_opt) |nenv| {
-                const dec_s = schema_def.Definition.decodeSingleSchema(nenv, se.schema_bytes, providers) catch {
-                    return error.CorruptBackupManifest;
+                const dec_s = schema_def.Definition.decodeSingleSchema(nenv, se.schema_bytes, providers) catch |err| {
+                    return switch (err) {
+                        error.OutOfMemory => error.OutOfMemory,
+                        else => error.CorruptBackupManifest,
+                    };
                 };
                 defer dec_s.release();
                 if (!std.mem.eql(u8, dec_s.kind, se.kind) or
@@ -2024,6 +2033,28 @@ test "ZS-355 BackupRepo BlobReader streams multi-chunk BRSHARD4 state in plainte
             .schemas = &.{},
             .shards = &shards,
         });
+        // Verify OOM at every allocation point inside readManifest / readAndVerifyBlobAlloc
+        // (including inside decryptZseatAlloc / decryptZseatDeterministicBlobFromFileAlloc)
+        // propagates `error.OutOfMemory` rather than `CorruptBackupManifest` / `CorruptBackupBlob` (`ZS-480`).
+        for (0..6) |fi| {
+            var fm = std.testing.FailingAllocator.init(a, .{ .fail_index = fi });
+            if (repo.readManifest(fm.allocator(), bid)) |m_val| {
+                var m_ok = m_val;
+                m_ok.deinit(fm.allocator());
+                break;
+            } else |err| {
+                try std.testing.expectEqual(error.OutOfMemory, err);
+            }
+        }
+        for (0..6) |fi| {
+            var fb = std.testing.FailingAllocator.init(a, .{ .fail_index = fi });
+            if (repo.readAndVerifyBlobAlloc(fb.allocator(), put_s.blob_id, sb.len)) |b_ok| {
+                fb.allocator().free(b_ok);
+                break;
+            } else |err| {
+                try std.testing.expectEqual(error.OutOfMemory, err);
+            }
+        }
         const rep = try repo.verifyBackup(a, domain, bid);
         try std.testing.expectEqualSlices(u8, &bid, &rep.backup_id);
     }

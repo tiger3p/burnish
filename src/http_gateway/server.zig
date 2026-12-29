@@ -1463,20 +1463,28 @@ pub const Gateway = struct {
                 }
                 if (auth_mod.extractBearerToken(ph.authorization)) |bearer| {
                     if (std.mem.startsWith(u8, bearer, "brn_")) {
-                        if (auth_mod.authenticateApiKey(self, bearer, obs)) |act_as| {
-                            const sl = act_as.slice();
-                            @memcpy(iam_principal_buf[0..sl.len], sl);
-                            break :blk_auth .{
-                                .client_id = iam_principal_buf[0..sl.len],
-                                .permissions = .{ .read = true, .write = true, .admin = true },
-                                .kinds = null,
-                                .upstream_client = self.client,
-                                .shared_upstream = true,
-                                .authenticated_token = true,
-                                .act_as = act_as,
-                                .iam_delegated = true,
-                                .csrf_required = false,
-                            };
+                        switch (auth_mod.authenticateApiKey(self, bearer, obs)) {
+                            .authenticated => |act_as| {
+                                const sl = act_as.slice();
+                                @memcpy(iam_principal_buf[0..sl.len], sl);
+                                break :blk_auth .{
+                                    .client_id = iam_principal_buf[0..sl.len],
+                                    .permissions = .{ .read = true, .write = true, .admin = true },
+                                    .kinds = null,
+                                    .upstream_client = self.client,
+                                    .shared_upstream = true,
+                                    .authenticated_token = true,
+                                    .act_as = act_as,
+                                    .iam_delegated = true,
+                                    .csrf_required = false,
+                                };
+                            },
+                            .unavailable => {
+                                const r = self.makeJsonError(503, "service_unavailable", is_head, "") catch return .abort_close;
+                                defer r.deinit(self.allocator);
+                                return self.finishEarlyResponse(slot, ph, started_ns, reused_conn, request_id, obs, cors_match, false, "auth_unavailable", r);
+                            },
+                            .unauthorized => {},
                         }
                     }
                 }

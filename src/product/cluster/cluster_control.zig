@@ -38,16 +38,16 @@ pub fn replaceSchema(self: *ClusterNode, next: *source_schema.Schema) !void {
     const retained = try next.retain();
     errdefer retained.release();
     var old_to_release: ?*source_schema.Schema = null;
-    self.schema_lock.lockUncancelable(self.io);
-    if (self.schemas.fetchRemove(next.kind)) |kv| {
-        old_to_release = kv.value;
+    {
+        self.schema_lock.lockUncancelable(self.io);
+        defer self.schema_lock.unlock(self.io);
+        const gop = try self.schemas.getOrPut(self.allocator, retained.kind);
+        if (gop.found_existing) {
+            old_to_release = gop.value_ptr.*;
+        }
+        gop.key_ptr.* = retained.kind;
+        gop.value_ptr.* = retained;
     }
-    self.schemas.put(self.allocator, retained.kind, retained) catch |err| {
-        if (old_to_release) |old| self.schemas.put(self.allocator, old.kind, old) catch {};
-        self.schema_lock.unlock(self.io);
-        return err;
-    };
-    self.schema_lock.unlock(self.io);
     if (old_to_release) |old| {
         const changed = !std.mem.eql(u8, &old.fingerprint, &retained.fingerprint);
         old.release();
@@ -265,20 +265,23 @@ pub fn syncSchemasFromMeta(self: *ClusterNode) !void {
             for (to_release.items) |s| s.release();
             to_release.deinit(self.allocator);
         }
+        var stale_keys: std.ArrayList([]const u8) = .empty;
+        defer stale_keys.deinit(self.allocator);
         {
             self.schema_lock.lockUncancelable(self.io);
             defer self.schema_lock.unlock(self.io);
-            var stale_keys: std.ArrayList([]const u8) = .empty;
-            defer stale_keys.deinit(self.allocator);
+            const cap = self.schemas.count();
+            try stale_keys.ensureTotalCapacity(self.allocator, cap);
+            try to_release.ensureTotalCapacity(self.allocator, cap);
             var sit = self.schemas.keyIterator();
             while (sit.next()) |kp| {
                 if (!live_kinds.contains(kp.*)) {
-                    stale_keys.append(self.allocator, kp.*) catch {};
+                    stale_keys.appendAssumeCapacity(kp.*);
                 }
             }
             for (stale_keys.items) |sk| {
                 if (self.schemas.fetchRemove(sk)) |kv| {
-                    to_release.append(self.allocator, kv.value) catch kv.value.release();
+                    to_release.appendAssumeCapacity(kv.value);
                 }
             }
         }
@@ -301,7 +304,10 @@ pub fn saveMetaCheckpointBestEffort(self: *ClusterNode) void {
         if (self.cipher_handle != null) std.crypto.secureZero(u8, bytes);
         self.allocator.free(bytes);
     }
-    self.writeMetaCheckpointAtomic(bytes, meta_idx) catch {};
+    self.writeMetaCheckpointAtomic(bytes, meta_idx) catch |err| {
+        if (err == error.NoSpaceLeft or err == error.JournalSpaceExhausted) self.disk_guard.tripEnospc();
+        std.log.warn("ClusterNode saveMetaCheckpointBestEffort idx={d} failed: {s}", .{ meta_idx, @errorName(err) });
+    };
 }
 
 /// Decode and adopt a fresher `MetaState` snapshot (used by `"MPUL"`, inline `"SCHR"`,
@@ -321,7 +327,11 @@ pub fn adoptMetaSnapshot(self: *ClusterNode, snap_bytes: []const u8) !bool {
         }
     }
     if (adopted) {
-        syncSchemasFromMeta(self) catch {};
+        syncSchemasFromMeta(self) catch |err| {
+            self.install.meta_reconcile_needed.store(true, .release);
+            self.scheduleReconcileLocalShards();
+            return err;
+        };
         cluster_iam.syncIamFromMeta(self);
         self.scheduleReconcileLocalShards();
         return true;
@@ -350,7 +360,12 @@ pub fn syncMetaFromLeaderChecked(self: *ClusterNode) bool {
         };
     };
     if (meta_info.is_leader) {
-        syncSchemasFromMeta(self) catch {};
+        syncSchemasFromMeta(self) catch |err| {
+            std.log.warn("ClusterNode syncMetaFromLeaderChecked leader schema sync failed: {s}", .{@errorName(err)});
+            self.install.meta_reconcile_needed.store(true, .release);
+            self.scheduleReconcileLocalShards();
+            return false;
+        };
         cluster_iam.syncIamFromMeta(self);
         return true;
     }
@@ -358,11 +373,15 @@ pub fn syncMetaFromLeaderChecked(self: *ClusterNode) bool {
     const req = "MPUL";
     var cands: std.ArrayList(t.NodeId) = .empty;
     defer cands.deinit(self.allocator);
-    if (meta_info.hint != 0 and meta_info.hint != self.node_id) cands.append(self.allocator, meta_info.hint) catch {};
-    for (self.plan.meta_voters) |v| {
-        if (v != self.node_id and !t.has(cands.items, v)) cands.append(self.allocator, v) catch {};
+    if (meta_info.hint != 0 and meta_info.hint != self.node_id) {
+        cands.append(self.allocator, meta_info.hint) catch return false;
     }
-    collectAllPeerIds(self, &cands) catch {};
+    for (self.plan.meta_voters) |v| {
+        if (v != self.node_id and !t.has(cands.items, v)) {
+            cands.append(self.allocator, v) catch return false;
+        }
+    }
+    collectAllPeerIds(self, &cands) catch return false;
 
     for (cands.items) |v| {
         const snap = self.rpc.call(v, .shard_snapshot, req, 3 * std.time.ns_per_s) catch continue;
@@ -408,7 +427,7 @@ pub fn resolveLiveShardLeader(self: *ClusterNode, shard_id: u64, voters: []const
     }
 
     self.leader_lock.lockUncancelable(self.io);
-    const gossip_ldr = self.shard_leaders.get(shard_id) orelse 0;
+    const gossip_ldr = self.getShardLeaderHintLocked(shard_id) orelse 0;
     self.leader_lock.unlock(self.io);
     if (gossip_ldr != 0) return gossip_ldr;
 
@@ -549,6 +568,7 @@ fn driveGroupConfiguration(
     while (true) {
         if (self.stopping.load(.acquire)) return error.NodeStopped;
         self.raft_lock.lockUncancelable(self.io);
+        var cfg_err: ?anyerror = null;
         const local_done: ?bool = if (self.raft_host.groups.get(group)) |rep| blk: {
             if (rep.core.role != .leader) break :blk null;
             if (rep.core.pending_configuration == null and
@@ -558,11 +578,15 @@ fn driveGroupConfiguration(
             {
                 break :blk true;
             }
-            _ = self.raft_host.configureGroup(group, .{ .incoming = target_voters, .learners = target_learners }) catch {};
+            _ = self.raft_host.configureGroup(group, .{ .incoming = target_voters, .learners = target_learners }) catch |err| {
+                cfg_err = err;
+                break :blk null;
+            };
             self.raft_cond.broadcast(self.io);
             break :blk false;
         } else null;
         self.raft_lock.unlock(self.io);
+        if (cfg_err) |err| return err;
 
         if (local_done) |done| {
             if (done) return;
@@ -937,9 +961,10 @@ fn finishClosedSchemaEvolution(
     frozen_count: *usize,
 ) !void {
     // Ensure volatile write-freeze is active across all target shards during cutover.
-    while (frozen_count.* < target_shards.len) : (frozen_count.* += 1) {
+    while (frozen_count.* < target_shards.len) {
         const ts = target_shards[frozen_count.*];
-        cluster_rebalance.setShardFreezeOnVoters(self, ts.sid, ts.voters, true) catch {};
+        try cluster_rebalance.setShardFreezeOnVoters(self, ts.sid, ts.voters, true);
+        frozen_count.* += 1;
     }
 
     const expected_fp = def.next.fingerprint;
@@ -1091,6 +1116,7 @@ fn finishClosedSchemaEvolution(
             if (ts.local_w) |w| {
                 w.waitApplyIdle();
                 _ = w.saveCheckpointDiskWithFence(rev_fence) catch |err| {
+                    if (err == error.NoSpaceLeft or err == error.JournalSpaceExhausted) self.disk_guard.tripEnospc();
                     if (err != error.ReverseDrainPending) {
                         std.log.warn("ClusterNode begin_schema shard={d} checkpoint skipped: {s}", .{ ts.sid, @errorName(err) });
                     }
@@ -1114,8 +1140,16 @@ fn finishClosedSchemaEvolution(
     defer put_cmd.release();
     try submitToMetaLeader(self, put_cmd, 10 * std.time.ns_per_s);
 
+    var any_unfreeze_failed = false;
     for (target_shards[0..frozen_count.*]) |ts| {
-        cluster_rebalance.setShardFreezeOnVoters(self, ts.sid, ts.voters, false) catch {};
+        cluster_rebalance.setShardFreezeOnVoters(self, ts.sid, ts.voters, false) catch |err| {
+            any_unfreeze_failed = true;
+            std.log.warn("ClusterNode schema unfreeze shard={d} failed (will reconcile): {s}", .{ ts.sid, @errorName(err) });
+        };
+    }
+    if (any_unfreeze_failed) {
+        self.install.meta_reconcile_needed.store(true, .release);
+        self.scheduleReconcileLocalShards();
     }
     frozen_count.* = 0;
 
@@ -1399,17 +1433,31 @@ pub fn runSchemaEvolution(self: *ClusterNode, task_id: [16]u8, definition_bytes:
     var finalized = false;
     var frozen_count: usize = 0;
     defer if (frozen_count != 0 and (!closed_committed or finalized)) {
+        var unfreeze_err = false;
         for (target_shards.items[0..frozen_count]) |ts| {
-            cluster_rebalance.setShardFreezeOnVoters(self, ts.sid, ts.voters, false) catch {};
+            cluster_rebalance.setShardFreezeOnVoters(self, ts.sid, ts.voters, false) catch |err| {
+                unfreeze_err = true;
+                std.log.warn("ClusterNode begin_schema rollback unfreeze shard={d} failed: {s}", .{ ts.sid, @errorName(err) });
+            };
+        }
+        if (unfreeze_err) {
+            self.install.meta_reconcile_needed.store(true, .release);
+            self.scheduleReconcileLocalShards();
         }
     };
     errdefer if (!closed_committed and !finalized) {
         var abort_rec = prep_rec;
         abort_rec.phase = @intFromEnum(wire.schema.Phase.aborted);
-        if (meta_state.encodeCommand(self.allocator, .{ .put_schema_task = .{ .rec = abort_rec } })) |acmd| {
+        const committed_abort = blk_sa: {
+            const acmd = meta_state.encodeCommand(self.allocator, .{ .put_schema_task = .{ .rec = abort_rec } }) catch break :blk_sa false;
             defer acmd.release();
-            submitToMetaLeader(self, acmd, 5 * std.time.ns_per_s) catch {};
-        } else |_| {}
+            submitToMetaLeader(self, acmd, 5 * std.time.ns_per_s) catch break :blk_sa false;
+            break :blk_sa true;
+        };
+        if (!committed_abort) {
+            self.install.meta_reconcile_needed.store(true, .release);
+            self.scheduleReconcileLocalShards();
+        }
     };
 
     const watermarks = try self.allocator.alloc(SchemaShardWatermark, target_shards.items.len);
@@ -1790,10 +1838,16 @@ pub fn handleLayout(self: *ClusterNode, out_env: *envs.Environment, call: *const
                 cancel_rec.phase = @intFromEnum(wire.layout.Phase.cancelled);
                 cancel_rec.activated = reb_activated;
                 cancel_rec.completed = @max(started_idx, reb_activated);
-                if (meta_state.encodeCommand(self.allocator, .{ .put_layout_task = cancel_rec })) |ccmd| {
+                const committed_cancel = blk_rc: {
+                    const ccmd = meta_state.encodeCommand(self.allocator, .{ .put_layout_task = cancel_rec }) catch break :blk_rc false;
                     defer ccmd.release();
-                    submitToMetaLeader(self, ccmd, 5 * std.time.ns_per_s) catch {};
-                } else |_| {}
+                    submitToMetaLeader(self, ccmd, 5 * std.time.ns_per_s) catch break :blk_rc false;
+                    break :blk_rc true;
+                };
+                if (!committed_cancel) {
+                    self.install.meta_reconcile_needed.store(true, .release);
+                    self.scheduleReconcileLocalShards();
+                }
             };
 
             // Capture snapshot of current placements for all target partitions under `raft_lock`.
@@ -1843,9 +1897,16 @@ pub fn handleLayout(self: *ClusterNode, out_env: *envs.Environment, call: *const
             const rollbackStagedTargets = struct {
                 fn run(node: *ClusterNode, this_id: [16]u8, targets: []const StagedTarget) void {
                     if (targets.len == 0) return;
-                    if (!syncMetaFromLeaderChecked(node)) return;
+                    if (!syncMetaFromLeaderChecked(node)) {
+                        node.install.meta_reconcile_needed.store(true, .release);
+                        return;
+                    }
                     var to_unmount: std.ArrayList(StagedTarget) = .empty;
                     defer to_unmount.deinit(node.allocator);
+                    to_unmount.ensureTotalCapacity(node.allocator, targets.len) catch {
+                        node.install.meta_reconcile_needed.store(true, .release);
+                        return;
+                    };
                     {
                         node.raft_lock.lockUncancelable(node.io);
                         defer node.raft_lock.unlock(node.io);
@@ -1858,7 +1919,7 @@ pub fn handleLayout(self: *ClusterNode, out_env: *envs.Environment, call: *const
                         for (targets) |st| {
                             const is_live_voter = if (node.meta.placements.get(st.scope)) |p| t.has(p.voters, st.nid) else false;
                             if (!is_live_voter) {
-                                to_unmount.append(node.allocator, st) catch {};
+                                to_unmount.appendAssumeCapacity(st);
                             }
                         }
                     }
@@ -2013,24 +2074,39 @@ fn unfreezeLiveShards(self: *ClusterNode, may_have_durable_freeze: bool) void {
                     (w.isDurablyFrozen() or (may_have_durable_freeze and p.voters.len > 1))
                 else
                     may_have_durable_freeze;
-                const vc = self.allocator.dupe(t.NodeId, p.voters) catch continue;
+                const vc = self.allocator.dupe(t.NodeId, p.voters) catch {
+                    self.install.meta_reconcile_needed.store(true, .release);
+                    continue;
+                };
                 frozen_live.append(self.allocator, .{
                     .sid = p.shard_id,
                     .voters = vc,
                     .needs_durable_unfreeze = needs_durable,
                 }) catch {
                     self.allocator.free(vc);
+                    self.install.meta_reconcile_needed.store(true, .release);
                 };
             }
         }
     }
+    var any_unfreeze_failed = false;
     for (frozen_live.items) |fs| {
         const unfreeze_epoch = self.raft_host.clock.now() catch 1;
         // Lift durable `BRSHDFRZ` barrier BEFORE clearing volatile `"FRZE"` (`ZS-371`).
         if (fs.needs_durable_unfreeze) {
-            _ = cluster_rebalance.commitDurableFreezeBarrier(self, fs.sid, false, unfreeze_epoch, 5 * std.time.ns_per_s) catch continue;
+            _ = cluster_rebalance.commitDurableFreezeBarrier(self, fs.sid, false, unfreeze_epoch, 5 * std.time.ns_per_s) catch |err| {
+                any_unfreeze_failed = true;
+                std.log.warn("ClusterNode unfreezeLiveShards durable unfreeze shard={d} failed (will retry): {s}", .{ fs.sid, @errorName(err) });
+                continue;
+            };
         }
-        cluster_rebalance.setShardFreezeOnVoters(self, fs.sid, fs.voters, false) catch {};
+        cluster_rebalance.setShardFreezeOnVoters(self, fs.sid, fs.voters, false) catch |err| {
+            any_unfreeze_failed = true;
+            std.log.warn("ClusterNode unfreezeLiveShards volatile unfreeze shard={d} failed (will retry): {s}", .{ fs.sid, @errorName(err) });
+        };
+    }
+    if (any_unfreeze_failed) {
+        self.install.meta_reconcile_needed.store(true, .release);
     }
 }
 
@@ -2058,6 +2134,7 @@ pub fn reconcileOrphanedControlTasks(self: *ClusterNode) void {
     defer if (pending_def_copy.len != 0) self.allocator.free(pending_def_copy);
 
     var cur_idx: u64 = 1;
+    var any_oom = false;
     {
         self.raft_lock.lockUncancelable(self.io);
         defer self.raft_lock.unlock(self.io);
@@ -2069,12 +2146,17 @@ pub fn reconcileOrphanedControlTasks(self: *ClusterNode) void {
                 active_schemas.append(self.allocator, .{
                     .rec = tr.*,
                     .member_active = isActiveClusterMemberLocked(self, tr.owner_node),
-                }) catch {};
+                }) catch {
+                    any_oom = true;
+                };
             }
         }
         if (self.meta.pending_schema_def_bytes.len != 0) {
             pending_schema_id = self.meta.pending_schema_task_id;
-            pending_def_copy = self.allocator.dupe(u8, self.meta.pending_schema_def_bytes) catch &.{};
+            pending_def_copy = self.allocator.dupe(u8, self.meta.pending_schema_def_bytes) catch blk_pd: {
+                any_oom = true;
+                break :blk_pd &.{};
+            };
         }
         var mit = self.meta.membership_tasks.valueIterator();
         while (mit.next()) |tr| {
@@ -2082,7 +2164,9 @@ pub fn reconcileOrphanedControlTasks(self: *ClusterNode) void {
                 active_memberships.append(self.allocator, .{
                     .rec = tr.*,
                     .member_active = isActiveClusterMemberLocked(self, tr.owner_node),
-                }) catch {};
+                }) catch {
+                    any_oom = true;
+                };
             }
         }
         var oit = self.meta.owner_tasks.valueIterator();
@@ -2092,10 +2176,13 @@ pub fn reconcileOrphanedControlTasks(self: *ClusterNode) void {
                 active_owners.append(self.allocator, .{
                     .rec = tr.*,
                     .member_active = isActiveClusterMemberLocked(self, tr.owner_node),
-                }) catch {};
+                }) catch {
+                    any_oom = true;
+                };
             }
         }
     }
+    if (any_oom) self.install.meta_reconcile_needed.store(true, .release);
 
     if (active_schemas.items.len == 0 and active_memberships.items.len == 0 and active_owners.items.len == 0) {
         return;
@@ -2115,10 +2202,16 @@ pub fn reconcileOrphanedControlTasks(self: *ClusterNode) void {
             abort_rec.decision = @intFromEnum(wire.schema.Decision.accepted);
             if (meta_state.encodeCommand(self.allocator, .{ .put_schema_task = .{ .rec = abort_rec } })) |cmd| {
                 defer cmd.release();
-                submitToMetaLeader(self, cmd, 5 * std.time.ns_per_s) catch {};
-                any_schema_aborted = true;
-                any_changed = true;
-            } else |_| {}
+                if (submitToMetaLeader(self, cmd, 5 * std.time.ns_per_s)) |_| {
+                    any_schema_aborted = true;
+                    any_changed = true;
+                } else |err| {
+                    std.log.warn("ClusterNode orphan schema abort commit failed (will retry): {s}", .{@errorName(err)});
+                    self.install.meta_reconcile_needed.store(true, .release);
+                }
+            } else |_| {
+                self.install.meta_reconcile_needed.store(true, .release);
+            }
         } else if (ph == .closed) {
             if (pending_def_copy.len != 0 and std.mem.eql(u8, &pending_schema_id, &tr.id)) {
                 var live_guard = meta_task.LiveTaskGuard.acquire(self, tr.id) catch continue;
@@ -2134,13 +2227,17 @@ pub fn reconcileOrphanedControlTasks(self: *ClusterNode) void {
                         }
                         target_shards.deinit(self.allocator);
                     }
-                    collectKindTargetShards(self, def.old.kind, &target_shards) catch continue;
+                    collectKindTargetShards(self, def.old.kind, &target_shards) catch {
+                        self.install.meta_reconcile_needed.store(true, .release);
+                        continue;
+                    };
                     var roll_rec = tr;
                     var frozen_cnt: usize = 0;
                     if (finishClosedSchemaEvolution(self, &roll_rec, pending_def_copy, &def, target_shards.items, &frozen_cnt)) |_| {
                         any_changed = true;
                     } else |err| {
                         std.log.warn("ClusterNode schema roll-forward task failed (will retry): {s}", .{@errorName(err)});
+                        self.install.meta_reconcile_needed.store(true, .release);
                     }
                 } else |err| {
                     std.log.warn("ClusterNode schema roll-forward decode failed: {s}", .{@errorName(err)});
@@ -2158,10 +2255,16 @@ pub fn reconcileOrphanedControlTasks(self: *ClusterNode) void {
             }
             if (meta_state.encodeCommand(self.allocator, .{ .put_schema_task = .{ .rec = done_rec } })) |cmd| {
                 defer cmd.release();
-                submitToMetaLeader(self, cmd, 5 * std.time.ns_per_s) catch {};
-                any_schema_aborted = true; // lift any residual volatile freeze
-                any_changed = true;
-            } else |_| {}
+                if (submitToMetaLeader(self, cmd, 5 * std.time.ns_per_s)) |_| {
+                    any_schema_aborted = true; // lift any residual volatile freeze
+                    any_changed = true;
+                } else |err| {
+                    std.log.warn("ClusterNode orphan schema finalize commit failed (will retry): {s}", .{@errorName(err)});
+                    self.install.meta_reconcile_needed.store(true, .release);
+                }
+            } else |_| {
+                self.install.meta_reconcile_needed.store(true, .release);
+            }
         }
     }
 
@@ -2173,9 +2276,15 @@ pub fn reconcileOrphanedControlTasks(self: *ClusterNode) void {
         abort_rec.completed = @max(cur_idx, tr.started + 1);
         if (meta_state.encodeCommand(self.allocator, .{ .put_membership_task = abort_rec })) |cmd| {
             defer cmd.release();
-            submitToMetaLeader(self, cmd, 5 * std.time.ns_per_s) catch {};
-            any_changed = true;
-        } else |_| {}
+            if (submitToMetaLeader(self, cmd, 5 * std.time.ns_per_s)) |_| {
+                any_changed = true;
+            } else |err| {
+                std.log.warn("ClusterNode orphan membership abort commit failed (will retry): {s}", .{@errorName(err)});
+                self.install.meta_reconcile_needed.store(true, .release);
+            }
+        } else |_| {
+            self.install.meta_reconcile_needed.store(true, .release);
+        }
     }
 
     for (active_owners.items) |cand| {
@@ -2186,9 +2295,15 @@ pub fn reconcileOrphanedControlTasks(self: *ClusterNode) void {
         abort_rec.completed = @max(cur_idx, tr.started);
         if (meta_state.encodeCommand(self.allocator, .{ .put_owner_task = abort_rec })) |cmd| {
             defer cmd.release();
-            submitToMetaLeader(self, cmd, 5 * std.time.ns_per_s) catch {};
-            any_changed = true;
-        } else |_| {}
+            if (submitToMetaLeader(self, cmd, 5 * std.time.ns_per_s)) |_| {
+                any_changed = true;
+            } else |err| {
+                std.log.warn("ClusterNode orphan owner abort commit failed (will retry): {s}", .{@errorName(err)});
+                self.install.meta_reconcile_needed.store(true, .release);
+            }
+        } else |_| {
+            self.install.meta_reconcile_needed.store(true, .release);
+        }
     }
 
     if (any_changed) {
@@ -2233,6 +2348,7 @@ pub fn reconcileOrphanedLayoutTasks(self: *ClusterNode) void {
     var active: std.ArrayList(LayoutCand) = .empty;
     defer active.deinit(self.allocator);
     var cur_idx: u64 = 1;
+    var any_oom = false;
     {
         self.raft_lock.lockUncancelable(self.io);
         defer self.raft_lock.unlock(self.io);
@@ -2244,9 +2360,12 @@ pub fn reconcileOrphanedLayoutTasks(self: *ClusterNode) void {
             active.append(self.allocator, .{
                 .rec = tr.*,
                 .member_active = isActiveClusterMemberLocked(self, tr.owner_node),
-            }) catch {};
+            }) catch {
+                any_oom = true;
+            };
         }
     }
+    if (any_oom) self.install.meta_reconcile_needed.store(true, .release);
     if (active.items.len == 0) return;
 
     var any_completed = false;
@@ -2259,11 +2378,13 @@ pub fn reconcileOrphanedLayoutTasks(self: *ClusterNode) void {
         if (!meta_task.isCoordinatorOrphaned(self, tr.owner_node, tr.id, tr.owner_boot, cand.member_active)) continue;
 
         var next_rec = tr;
+        var mark_completed = false;
+        var mark_aborted = false;
         if (ph == .finishing and tr.cutover_committed) {
             next_rec.phase = @intFromEnum(wire.layout.Phase.completed);
             next_rec.decision = @intFromEnum(wire.layout.Decision.accepted);
             next_rec.completed = @max(cur_idx, next_rec.activated);
-            any_completed = true;
+            mark_completed = true;
         } else if (ph == .finishing) {
             const fenced = fenceTopologyEpoch(self, tr.expected_epoch);
             const refreshed = blk_rf: {
@@ -2280,13 +2401,13 @@ pub fn reconcileOrphanedLayoutTasks(self: *ClusterNode) void {
                     next_rec.phase = @intFromEnum(wire.layout.Phase.completed);
                     next_rec.decision = @intFromEnum(wire.layout.Decision.accepted);
                     next_rec.completed = @max(cur_idx, next_rec.activated);
-                    any_completed = true;
+                    mark_completed = true;
                 } else if (fenced) {
                     next_rec.phase = @intFromEnum(wire.layout.Phase.cancelled);
                     next_rec.decision = @intFromEnum(wire.layout.Decision.accepted);
                     if (next_rec.activated == 0) next_rec.activated = @max(next_rec.started, 1);
                     next_rec.completed = @max(cur_idx, @max(next_rec.started, next_rec.activated));
-                    any_aborted = true;
+                    mark_aborted = true;
                 } else {
                     continue;
                 }
@@ -2295,12 +2416,20 @@ pub fn reconcileOrphanedLayoutTasks(self: *ClusterNode) void {
             next_rec.phase = @intFromEnum(wire.layout.Phase.cancelled);
             next_rec.decision = @intFromEnum(wire.layout.Decision.accepted);
             next_rec.completed = @max(cur_idx, next_rec.started);
-            any_aborted = true;
+            mark_aborted = true;
         }
         if (meta_state.encodeCommand(self.allocator, .{ .put_layout_task = next_rec })) |cmd| {
             defer cmd.release();
-            submitToMetaLeader(self, cmd, 5 * std.time.ns_per_s) catch {};
-        } else |_| {}
+            if (submitToMetaLeader(self, cmd, 5 * std.time.ns_per_s)) |_| {
+                if (mark_completed) any_completed = true;
+                if (mark_aborted) any_aborted = true;
+            } else |err| {
+                std.log.warn("ClusterNode orphan layout reconcile commit failed (will retry): {s}", .{@errorName(err)});
+                self.install.meta_reconcile_needed.store(true, .release);
+            }
+        } else |_| {
+            self.install.meta_reconcile_needed.store(true, .release);
+        }
     }
     const synced = syncMetaFromLeaderChecked(self);
 
@@ -2420,16 +2549,23 @@ fn executeSplitLayout(
     var finalized = false;
     var cutover_committed = false;
     var rollback_allowed = true;
+    var unfreeze_failed = false;
     var activated_idx: u64 = 0;
-    errdefer if (!finalized and !cutover_committed and rollback_allowed) {
+    errdefer if (!finalized and !cutover_committed and rollback_allowed and !unfreeze_failed) {
         var cancel_rec = prep_rec;
         cancel_rec.phase = @intFromEnum(wire.layout.Phase.cancelled);
         cancel_rec.activated = activated_idx;
         cancel_rec.completed = @max(started_idx, activated_idx);
-        if (meta_state.encodeCommand(self.allocator, .{ .put_layout_task = cancel_rec })) |ccmd| {
+        const committed_cancel = blk_sc: {
+            const ccmd = meta_state.encodeCommand(self.allocator, .{ .put_layout_task = cancel_rec }) catch break :blk_sc false;
             defer ccmd.release();
-            submitToMetaLeader(self, ccmd, 5 * std.time.ns_per_s) catch {};
-        } else |_| {}
+            submitToMetaLeader(self, ccmd, 5 * std.time.ns_per_s) catch break :blk_sc false;
+            break :blk_sc true;
+        };
+        if (!committed_cancel) {
+            self.install.meta_reconcile_needed.store(true, .release);
+            self.scheduleReconcileLocalShards();
+        }
     };
 
     var source_frozen = false;
@@ -2464,14 +2600,27 @@ fn executeSplitLayout(
             if (!other_active) {
                 if (durable_frozen and src_live) {
                     const unfreeze_epoch = @max(self.raft_host.clock.now() catch 0, freeze_epoch + 1);
-                    _ = cluster_rebalance.commitDurableFreezeBarrier(self, split.source_scope, false, unfreeze_epoch, 5 * std.time.ns_per_s) catch {};
+                    _ = cluster_rebalance.commitDurableFreezeBarrier(self, split.source_scope, false, unfreeze_epoch, 5 * std.time.ns_per_s) catch |err| {
+                        unfreeze_failed = true;
+                        self.install.meta_reconcile_needed.store(true, .release);
+                        self.scheduleReconcileLocalShards();
+                        std.log.err("ClusterNode split rollback durable unfreeze shard={d} failed (leaving task non-terminal for reconcile): {s}", .{ split.source_scope, @errorName(err) });
+                    };
                 }
-                if (source_frozen and src_live) {
-                    cluster_rebalance.setShardFreezeOnVoters(self, split.source_scope, source_voters, false) catch {};
+                if (source_frozen and src_live and !unfreeze_failed) {
+                    cluster_rebalance.setShardFreezeOnVoters(self, split.source_scope, source_voters, false) catch |err| {
+                        self.install.meta_reconcile_needed.store(true, .release);
+                        self.scheduleReconcileLocalShards();
+                        std.log.warn("ClusterNode split rollback volatile unfreeze shard={d} failed: {s}", .{ split.source_scope, @errorName(err) });
+                    };
                 }
                 if (staged_left and !left_live) cluster_rebalance.unmountShardOnVoters(self, split.left_scope, split.left_nodes);
                 if (staged_right and !right_live) cluster_rebalance.unmountShardOnVoters(self, split.right_scope, split.right_nodes);
             }
+        } else if (durable_frozen) {
+            unfreeze_failed = true;
+            self.install.meta_reconcile_needed.store(true, .release);
+            self.scheduleReconcileLocalShards();
         }
     };
 
@@ -2660,8 +2809,15 @@ fn executeSplitLayout(
         stale_rec.completed = @max(started_idx, activated_idx);
         const scmd = try meta_state.encodeCommand(self.allocator, .{ .put_layout_task = stale_rec });
         defer scmd.release();
-        submitToMetaLeader(self, scmd, 5 * std.time.ns_per_s) catch {};
-        finalized = true;
+        var stale_try: usize = 0;
+        while (stale_try < 3) : (stale_try += 1) {
+            if (submitToMetaLeader(self, scmd, 10 * std.time.ns_per_s)) |_| {
+                finalized = true;
+                break;
+            } else |err| {
+                if (stale_try + 1 == 3) return err;
+            }
+        }
         return gw_output.Encoded.layout(out_env, layoutTaskToWire(stale_rec, .stale), limits);
     }
 
@@ -2803,16 +2959,23 @@ fn executeMergeLayout(
     var finalized = false;
     var cutover_committed = false;
     var rollback_allowed = true;
+    var unfreeze_failed = false;
     var activated_idx: u64 = 0;
-    errdefer if (!finalized and !cutover_committed and rollback_allowed) {
+    errdefer if (!finalized and !cutover_committed and rollback_allowed and !unfreeze_failed) {
         var cancel_rec = prep_rec;
         cancel_rec.phase = @intFromEnum(wire.layout.Phase.cancelled);
         cancel_rec.activated = activated_idx;
         cancel_rec.completed = @max(started_idx, activated_idx);
-        if (meta_state.encodeCommand(self.allocator, .{ .put_layout_task = cancel_rec })) |ccmd| {
+        const committed_cancel = blk_mc: {
+            const ccmd = meta_state.encodeCommand(self.allocator, .{ .put_layout_task = cancel_rec }) catch break :blk_mc false;
             defer ccmd.release();
-            submitToMetaLeader(self, ccmd, 5 * std.time.ns_per_s) catch {};
-        } else |_| {}
+            submitToMetaLeader(self, ccmd, 5 * std.time.ns_per_s) catch break :blk_mc false;
+            break :blk_mc true;
+        };
+        if (!committed_cancel) {
+            self.install.meta_reconcile_needed.store(true, .release);
+            self.scheduleReconcileLocalShards();
+        }
     };
 
     var left_frozen = false;
@@ -2846,18 +3009,48 @@ fn executeMergeLayout(
                 target_live = self.meta.placements.contains(merge.target_scope);
             }
             if (!other_active) {
+                var left_uf_ok = true;
+                var right_uf_ok = true;
                 if (left_durable_frozen and left_live) {
                     const uf = @max(self.raft_host.clock.now() catch 0, freeze_epoch + 1);
-                    _ = cluster_rebalance.commitDurableFreezeBarrier(self, merge.left_scope, false, uf, 5 * std.time.ns_per_s) catch {};
+                    _ = cluster_rebalance.commitDurableFreezeBarrier(self, merge.left_scope, false, uf, 5 * std.time.ns_per_s) catch |err| {
+                        left_uf_ok = false;
+                        unfreeze_failed = true;
+                        self.install.meta_reconcile_needed.store(true, .release);
+                        self.scheduleReconcileLocalShards();
+                        std.log.err("ClusterNode merge rollback durable unfreeze left shard={d} failed: {s}", .{ merge.left_scope, @errorName(err) });
+                    };
                 }
                 if (right_durable_frozen and right_live) {
                     const uf = @max(self.raft_host.clock.now() catch 0, freeze_epoch + 1);
-                    _ = cluster_rebalance.commitDurableFreezeBarrier(self, merge.right_scope, false, uf, 5 * std.time.ns_per_s) catch {};
+                    _ = cluster_rebalance.commitDurableFreezeBarrier(self, merge.right_scope, false, uf, 5 * std.time.ns_per_s) catch |err| {
+                        right_uf_ok = false;
+                        unfreeze_failed = true;
+                        self.install.meta_reconcile_needed.store(true, .release);
+                        self.scheduleReconcileLocalShards();
+                        std.log.err("ClusterNode merge rollback durable unfreeze right shard={d} failed: {s}", .{ merge.right_scope, @errorName(err) });
+                    };
                 }
-                if (left_frozen and left_live) cluster_rebalance.setShardFreezeOnVoters(self, merge.left_scope, left_voters, false) catch {};
-                if (right_frozen and right_live) cluster_rebalance.setShardFreezeOnVoters(self, merge.right_scope, right_voters, false) catch {};
+                if (left_frozen and left_live and left_uf_ok) {
+                    cluster_rebalance.setShardFreezeOnVoters(self, merge.left_scope, left_voters, false) catch |err| {
+                        self.install.meta_reconcile_needed.store(true, .release);
+                        self.scheduleReconcileLocalShards();
+                        std.log.warn("ClusterNode merge rollback volatile unfreeze left shard={d} failed: {s}", .{ merge.left_scope, @errorName(err) });
+                    };
+                }
+                if (right_frozen and right_live and right_uf_ok) {
+                    cluster_rebalance.setShardFreezeOnVoters(self, merge.right_scope, right_voters, false) catch |err| {
+                        self.install.meta_reconcile_needed.store(true, .release);
+                        self.scheduleReconcileLocalShards();
+                        std.log.warn("ClusterNode merge rollback volatile unfreeze right shard={d} failed: {s}", .{ merge.right_scope, @errorName(err) });
+                    };
+                }
                 if (staged_target and !target_live) cluster_rebalance.unmountShardOnVoters(self, merge.target_scope, merge.target_nodes);
             }
+        } else if (left_durable_frozen or right_durable_frozen) {
+            unfreeze_failed = true;
+            self.install.meta_reconcile_needed.store(true, .release);
+            self.scheduleReconcileLocalShards();
         }
     };
 
@@ -3046,8 +3239,15 @@ fn executeMergeLayout(
         stale_rec.completed = @max(started_idx, activated_idx);
         const scmd = try meta_state.encodeCommand(self.allocator, .{ .put_layout_task = stale_rec });
         defer scmd.release();
-        submitToMetaLeader(self, scmd, 5 * std.time.ns_per_s) catch {};
-        finalized = true;
+        var stale_try: usize = 0;
+        while (stale_try < 3) : (stale_try += 1) {
+            if (submitToMetaLeader(self, scmd, 10 * std.time.ns_per_s)) |_| {
+                finalized = true;
+                break;
+            } else |err| {
+                if (stale_try + 1 == 3) return err;
+            }
+        }
         return gw_output.Encoded.layout(out_env, layoutTaskToWire(stale_rec, .stale), limits);
     }
 
@@ -3229,7 +3429,10 @@ pub fn handleMembership(self: *ClusterNode, out_env: *envs.Environment, call: *c
                                 if (t.has(cur_cfg.voters, mnid) or t.has(cur_cfg.learners, mnid)) continue;
                                 if (mnid == self.node_id) {
                                     self.raft_lock.lockUncancelable(self.io);
-                                    self.raft_host.removeGroup(t.meta_group) catch {};
+                                    self.raft_host.removeGroup(t.meta_group) catch |err| {
+                                        if (err == error.NoSpaceLeft or err == error.JournalSpaceExhausted) self.disk_guard.tripEnospc();
+                                        self.install.recordPendingWalTombstone(self.allocator, t.meta_group);
+                                    };
                                     self.raft_lock.unlock(self.io);
                                 } else {
                                     if (self.rpc.call(mnid, .shard_snapshot, "MUNM", 5 * std.time.ns_per_s)) |rep| {
@@ -3241,6 +3444,7 @@ pub fn handleMembership(self: *ClusterNode, out_env: *envs.Environment, call: *c
                     }
                 }
             };
+            try newly_mounted_meta.ensureTotalCapacity(self.allocator, input.voters.len + input.learners.len);
             var reachable_voters: usize = 0;
             for (input.voters) |nid| {
                 const was_member = t.has(live_cfg.voters, nid) or t.has(live_cfg.learners, nid);
@@ -3255,14 +3459,14 @@ pub fn handleMembership(self: *ClusterNode, out_env: *envs.Environment, call: *c
                     }
                     self.raft_lock.unlock(self.io);
                     if (added and !was_member and !t.has(newly_mounted_meta.items, nid)) {
-                        newly_mounted_meta.append(self.allocator, nid) catch {};
+                        newly_mounted_meta.appendAssumeCapacity(nid);
                     }
                     reachable_voters += 1;
                 } else {
                     if (self.rpc.call(nid, .shard_snapshot, mmnt_w.bytes.items, 10 * std.time.ns_per_s)) |rep| {
                         self.allocator.free(rep);
                         if (!was_member and !t.has(newly_mounted_meta.items, nid)) {
-                            newly_mounted_meta.append(self.allocator, nid) catch {};
+                            newly_mounted_meta.appendAssumeCapacity(nid);
                         }
                         reachable_voters += 1;
                     } else |_| {}
@@ -3289,7 +3493,7 @@ pub fn handleMembership(self: *ClusterNode, out_env: *envs.Environment, call: *c
                     }
                     self.raft_lock.unlock(self.io);
                     if (added and !was_member and !t.has(newly_mounted_meta.items, nid)) {
-                        newly_mounted_meta.append(self.allocator, nid) catch {};
+                        newly_mounted_meta.appendAssumeCapacity(nid);
                     }
                 } else {
                     const rep = self.rpc.call(nid, .shard_snapshot, mmnt_w.bytes.items, 10 * std.time.ns_per_s) catch {
@@ -3302,7 +3506,7 @@ pub fn handleMembership(self: *ClusterNode, out_env: *envs.Environment, call: *c
                     };
                     self.allocator.free(rep);
                     if (!was_member and !t.has(newly_mounted_meta.items, nid)) {
-                        newly_mounted_meta.append(self.allocator, nid) catch {};
+                        newly_mounted_meta.appendAssumeCapacity(nid);
                     }
                 }
             }
@@ -3363,10 +3567,16 @@ pub fn handleMembership(self: *ClusterNode, out_env: *envs.Environment, call: *c
                 var abort_rec = prep_rec;
                 abort_rec.decision = @intFromEnum(wire.membership.Decision.inactive);
                 abort_rec.completed = started_idx + 1;
-                if (meta_state.encodeCommand(self.allocator, .{ .put_membership_task = abort_rec })) |acmd| {
+                const committed_abort = blk_ma: {
+                    const acmd = meta_state.encodeCommand(self.allocator, .{ .put_membership_task = abort_rec }) catch break :blk_ma false;
                     defer acmd.release();
-                    submitToMetaLeader(self, acmd, 5 * std.time.ns_per_s) catch {};
-                } else |_| {}
+                    submitToMetaLeader(self, acmd, 5 * std.time.ns_per_s) catch break :blk_ma false;
+                    break :blk_ma true;
+                };
+                if (!committed_abort) {
+                    self.install.meta_reconcile_needed.store(true, .release);
+                    self.scheduleReconcileLocalShards();
+                }
             };
 
             // Drive Group 0 `Meta-Raft` Ch. 6 joint consensus to `(input.voters, input.learners)`.
@@ -3393,7 +3603,10 @@ pub fn handleMembership(self: *ClusterNode, out_env: *envs.Environment, call: *c
                     if (t.has(input.voters, old_nid) or t.has(input.learners, old_nid)) continue;
                     if (old_nid == self.node_id) {
                         self.raft_lock.lockUncancelable(self.io);
-                        self.raft_host.removeGroup(t.meta_group) catch {};
+                        self.raft_host.removeGroup(t.meta_group) catch |err| {
+                            if (err == error.NoSpaceLeft or err == error.JournalSpaceExhausted) self.disk_guard.tripEnospc();
+                            self.install.recordPendingWalTombstone(self.allocator, t.meta_group);
+                        };
                         self.raft_lock.unlock(self.io);
                         syncMetaFromLeader(self);
                         saveMetaCheckpointBestEffort(self);
@@ -3617,10 +3830,16 @@ pub fn handleOwner(self: *ClusterNode, out_env: *envs.Environment, call: *const 
                 var abort_rec = prep_rec;
                 abort_rec.phase = @intFromEnum(wire.owner.Phase.superseded);
                 abort_rec.completed = started_idx;
-                if (meta_state.encodeCommand(self.allocator, .{ .put_owner_task = abort_rec })) |acmd| {
+                const committed_abort = blk_oa: {
+                    const acmd = meta_state.encodeCommand(self.allocator, .{ .put_owner_task = abort_rec }) catch break :blk_oa false;
                     defer acmd.release();
-                    submitToMetaLeader(self, acmd, 5 * std.time.ns_per_s) catch {};
-                } else |_| {}
+                    submitToMetaLeader(self, acmd, 5 * std.time.ns_per_s) catch break :blk_oa false;
+                    break :blk_oa true;
+                };
+                if (!committed_abort) {
+                    self.install.meta_reconcile_needed.store(true, .release);
+                    self.scheduleReconcileLocalShards();
+                }
             };
 
             // Ensure `target_node` is a voter of `input.scope` (shipping `BRSHDSB1` + joint consensus if needed).
@@ -3671,7 +3890,7 @@ pub fn handleOwner(self: *ClusterNode, out_env: *envs.Environment, call: *const 
                     } else if (should_trigger) {
                         if (self.raft_host.groups.get(gid)) |rep| {
                             if (rep.core.role != .candidate) {
-                                self.raft_host.transferCampaign(gid) catch {};
+                                try self.raft_host.transferCampaign(gid);
                                 self.raft_cond.broadcast(self.io);
                                 last_trigger_ns = now_ns;
                             }
@@ -3710,7 +3929,7 @@ pub fn handleOwner(self: *ClusterNode, out_env: *envs.Environment, call: *const 
             }
 
             self.leader_lock.lockUncancelable(self.io);
-            self.shard_leaders.put(self.allocator, input.scope, target_node) catch {};
+            self.recordShardLeaderHintLocked(input.scope, target_node, 0);
             self.leader_lock.unlock(self.io);
 
             syncMetaFromLeader(self);

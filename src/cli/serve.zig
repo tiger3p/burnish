@@ -633,8 +633,8 @@ pub fn runWithProviders(a: std.mem.Allocator, io: std.Io, args: []const []const 
             var err_buf: [256]u8 = undefined;
             defer std.crypto.secureZero(u8, &err_buf);
             var err_w = std.Io.File.stderr().writer(io, &err_buf);
-            err_w.interface.print("[burnish] Initial superadmin credentials (shown once): username=admin password={s}\n", .{gen_pw}) catch {};
-            err_w.interface.flush() catch {};
+            try err_w.interface.print("[burnish] Initial superadmin credentials (shown once): username=admin password={s}\n", .{gen_pw});
+            try err_w.interface.flush();
         }
     }
 
@@ -643,8 +643,8 @@ pub fn runWithProviders(a: std.mem.Allocator, io: std.Io, args: []const []const 
     var direct_client: ?*sdk.Client = null;
     defer if (direct_client) |dc| {
         dc.close();
-        dc.join() catch {};
-        dc.destroy() catch {};
+        dc.join() catch |err| std.log.err("burnish serve direct_client join failed: {s}", .{@errorName(err)});
+        dc.destroy() catch |err| std.log.err("burnish serve direct_client destroy failed (in-flight leak): {s}", .{@errorName(err)});
     };
     var inproc_http: ?*http_gw.Gateway = null;
     defer if (inproc_http) |gw| gw.destroy();

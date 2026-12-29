@@ -374,13 +374,13 @@ pub const ClusterNode = struct {
     local_shards: std.AutoHashMapUnmanaged(u64, *ShardWorker) = .empty,
     /// Unmounted shards awaiting their final concurrent reader/cursor ref drop.
     retired: node_components.RetiredShardQueue = .{},
-    /// Shard leader hints, Raft terms, and lock-free-of-`raft_lock` routing cache.
+    /// Shard leader hints (node + term atomically paired) and lock-free-of-`raft_lock` routing cache.
     leader_lock: std.Io.Mutex = .init,
-    shard_leaders: std.AutoHashMapUnmanaged(u64, t.NodeId) = .empty,
-    shard_leader_terms: std.AutoHashMapUnmanaged(u64, u64) = .empty,
+    shard_leaders: std.AutoHashMapUnmanaged(u64, ShardLeaderHint) = .empty,
     route_cache: std.ArrayList(RouteEntry) = .empty,
     route_meta_snap: ?*RouteMetaSnap = null,
     route_revision: [32]u8 = @splat(0),
+    route_cache_dirty: std.atomic.Value(bool) = .init(false),
     ingress_ready: std.atomic.Value(bool) = .init(false),
 
     /// Ingest session metadata (lightweight control plane; doc data -> Shard-Raft!).
@@ -459,6 +459,7 @@ pub const ClusterNode = struct {
     raft_msg_seq: std.atomic.Value(u64) = .init(1),
 
     pub const WaitKey = struct { group: t.GroupId, index: u64 };
+    pub const ShardLeaderHint = struct { node: t.NodeId, term: u64 = 0 };
 
     pub inline fn storageIo(self: *const ClusterNode) std.Io {
         return if (self.encrypted_io) |eio| eio.io() else self.io;
@@ -468,10 +469,36 @@ pub const ClusterNode = struct {
         self.ttl.wakeup_requested.store(true, .release);
         self.shutdown_lock.lockUncancelable(self.io);
         if (self.ttl.thread == null and !self.stopping.load(.acquire)) {
-            self.ttl.thread = std.Thread.spawn(.{}, cluster_lifecycle.ttlReaperMain, .{self}) catch null;
+            self.ttl.thread = std.Thread.spawn(.{}, cluster_lifecycle.ttlReaperMain, .{self}) catch |err| blk_ttl: {
+                std.log.warn("ClusterNode failed to spawn TTL reaper thread (will retry on raftLoop): {s}", .{@errorName(err)});
+                break :blk_ttl null;
+            };
         }
         self.shutdown_cond.broadcast(self.io);
         self.shutdown_lock.unlock(self.io);
+    }
+
+    pub fn getShardLeaderHintLocked(self: *const ClusterNode, shard_id: u64) ?t.NodeId {
+        return if (self.shard_leaders.get(shard_id)) |h| h.node else null;
+    }
+
+    /// Update `(leader, term)` atomically in a single map entry so leader & term can never diverge on OOM (`ZS-484`).
+    /// When `term != 0`, rejects stale deposed-leader updates with `term < known.term`.
+    pub fn recordShardLeaderHintLocked(self: *ClusterNode, shard_id: u64, leader: t.NodeId, term: u64) void {
+        if (leader == 0) return;
+        if (self.shard_leaders.getPtr(shard_id)) |cur| {
+            if (term != 0 and term < cur.term) return;
+            cur.node = leader;
+            if (term > cur.term) cur.term = term;
+            return;
+        }
+        self.shard_leaders.put(self.allocator, shard_id, .{ .node = leader, .term = term }) catch {};
+    }
+
+    pub fn clearShardLeaderHintIfLocked(self: *ClusterNode, shard_id: u64, expected: t.NodeId) void {
+        if (self.shard_leaders.get(shard_id)) |cur| {
+            if (cur.node == expected) _ = self.shard_leaders.remove(shard_id);
+        }
     }
 
     /// Wake `by_query` terminal waiters via the leaf `shutdown_cond` (safe from any thread).
@@ -957,7 +984,10 @@ pub const ClusterNode = struct {
                 if (entry.kind == .directory and
                     (std.mem.startsWith(u8, entry.name, "retired-") or std.mem.startsWith(u8, entry.name, "restore-")))
                 {
-                    stale_dirs.append(a, a.dupe(u8, entry.name) catch continue) catch {};
+                    const dup = a.dupe(u8, entry.name) catch continue;
+                    stale_dirs.append(a, dup) catch {
+                        a.free(dup);
+                    };
                 } else if (entry.kind == .directory and std.mem.startsWith(u8, entry.name, "shard-")) {
                     if (shards_dir.openDir(io, entry.name, .{})) |sdir_val| {
                         var sdir = sdir_val;
@@ -1097,7 +1127,7 @@ pub const ClusterNode = struct {
         }
 
         for (plan.peers) |p| {
-            if (p.node_id != plan.node_id) self.raft_host.peerReady(p.node_id) catch {};
+            if (p.node_id != plan.node_id) try self.raft_host.peerReady(p.node_id);
         }
 
         // 4. Replay uncompacted Shard-Raft WAL entries (including `BRSHDSCH` / `BRSHDFRZ`).
@@ -1404,12 +1434,14 @@ pub const ClusterNode = struct {
             if (worker.engine.state.applied_index < snap.index) return error.IncompleteSnapshotInstall;
         };
         try self.raft_host.addGroup(gid, sgcfg, .{ .incoming = sorted_voters }, recovered);
-        errdefer self.raft_host.removeGroup(gid) catch {};
+        // Roll back only in-memory group registration so a transient `campaign` / `observeClosed`
+        // failure NEVER tombstones durable recovered WAL on disk (`ZS-484`).
+        errdefer _ = self.raft_host.detachGroupMemory(gid);
         if (recovered == null and voters.len == 1 and voters[0] == self.node_id) {
             try self.raft_host.campaign(gid);
         }
         self.rebalancePerShardLanesLocked();
-        self.router.observeClosed(shard_id, worker.currentClosedTs()) catch {};
+        try self.router.observeClosed(shard_id, worker.currentClosedTs());
     }
 
     fn latestRecoveredConfig(a: A, rg: *const @import("../journal/shared_wal.zig").RecoveredGroup) !?t.Configuration {
@@ -1697,14 +1729,15 @@ pub const ClusterNode = struct {
                     const rem_ns = deadline_ns - now;
                     if (rem_ns <= 0) continue;
                     const rpc_to: u64 = @intCast(@min(rem_ns, 250 * std.time.ns_per_ms));
-                    batch.append(self.allocator, .{
+                    if (batch.append(self.allocator, .{
                         .node = self,
                         .group_idx = gi,
                         .gid = tg.gid,
                         .target = tg.candidates[tg.next_cand],
                         .rpc_timeout_ns = rpc_to,
-                    }) catch {};
-                    tg.last_sent_ns = now;
+                    })) |_| {
+                        tg.last_sent_ns = now;
+                    } else |_| {}
                 }
             }
             self.raft_lock.unlock(self.io);
@@ -1951,7 +1984,6 @@ pub const ClusterNode = struct {
         }
         self.local_shards.deinit(a);
         self.shard_leaders.deinit(a);
-        self.shard_leader_terms.deinit(a);
         cluster_ingest.deinitSessions(self);
         self.install.deinit(a);
         self.tasks.deinit(a);
@@ -2089,11 +2121,13 @@ pub const ClusterNode = struct {
         if (node_id == self.node_id) return;
         try self.rpc.setPeer(node_id, address);
         var is_non_meta = false;
-        self.raft_lock.lockUncancelable(self.io);
-        self.raft_host.peerReady(node_id) catch {};
-        is_non_meta = !self.raft_host.groups.contains(t.meta_group);
-        self.raft_cond.broadcast(self.io);
-        self.raft_lock.unlock(self.io);
+        {
+            self.raft_lock.lockUncancelable(self.io);
+            defer self.raft_lock.unlock(self.io);
+            defer self.raft_cond.broadcast(self.io);
+            try self.raft_host.peerReady(node_id);
+            is_non_meta = !self.raft_host.groups.contains(t.meta_group);
+        }
         if (is_non_meta) self.scheduleReconcileLocalShards();
     }
 
@@ -2230,7 +2264,12 @@ pub const ClusterNode = struct {
                 return;
             }
         }
-        self.pending_read_fences.append(self.allocator, .{ .shard_id = shard_id, .min_ts = min_ts }) catch return;
+        self.pending_read_fences.append(self.allocator, .{ .shard_id = shard_id, .min_ts = min_ts }) catch {
+            self.raft_wakeup_requested = true;
+            self.queue_cond.signal(self.io);
+            std.log.warn("ClusterNode pending_read_fences OOM for shard={d}; waking raftLoop directly", .{shard_id});
+            return;
+        };
         self.queue_cond.signal(self.io);
     }
 
@@ -2259,6 +2298,7 @@ pub const ClusterNode = struct {
         var next: std.ArrayList(RouteEntry) = .empty;
         var next_committed = false;
         defer if (!next_committed) {
+            self.route_cache_dirty.store(true, .release);
             for (next.items) |re| {
                 if (re.local_worker) |w| self.releaseShardWorkerDeferred(w);
                 self.allocator.free(re.kind);
@@ -2337,6 +2377,7 @@ pub const ClusterNode = struct {
         const next_route_rev = rev_hash.finalResult();
 
         next_committed = true;
+        self.route_cache_dirty.store(false, .release);
         self.leader_lock.lockUncancelable(self.io);
         var old = self.route_cache;
         self.route_cache = next;
@@ -2403,7 +2444,7 @@ pub const ClusterNode = struct {
     pub fn copyShardRouteFast(self: *ClusterNode, shard_id: u64, voters_out: ?*[8]t.NodeId) ShardRouteFast {
         self.leader_lock.lockUncancelable(self.io);
         defer self.leader_lock.unlock(self.io);
-        var res = ShardRouteFast{ .gossip_hint = self.shard_leaders.get(shard_id) };
+        var res = ShardRouteFast{ .gossip_hint = self.getShardLeaderHintLocked(shard_id) };
         for (self.route_cache.items) |re| {
             if (re.shard_id == shard_id) {
                 res.found = true;
@@ -2511,14 +2552,13 @@ pub const ClusterNode = struct {
             // Reject stale deposed-leader gossip (`e.term < known_term`) so a
             // partitioned old leader can NEVER regress leader hints or closed_ts!
             self.leader_lock.lockUncancelable(self.io);
-            const known_term = self.shard_leader_terms.get(e.shard_id) orelse 0;
-            if (e.term != 0 and e.term < known_term) {
+            const cur_hint = self.shard_leaders.get(e.shard_id);
+            if (e.term != 0 and cur_hint != null and e.term < cur_hint.?.term) {
                 self.leader_lock.unlock(self.io);
                 continue;
             }
             if (e.leader_node != 0) {
-                self.shard_leaders.put(self.allocator, e.shard_id, e.leader_node) catch {};
-                if (e.term > known_term) self.shard_leader_terms.put(self.allocator, e.shard_id, e.term) catch {};
+                self.recordShardLeaderHintLocked(e.shard_id, e.leader_node, e.term);
             }
             self.leader_lock.unlock(self.io);
 

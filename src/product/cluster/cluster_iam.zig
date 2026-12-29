@@ -64,7 +64,8 @@ pub fn syncIamFromMeta(self: *ClusterNode) void {
     if (meta_ver == cur_ver) return;
 
     const snap = buildIamSnapshotFromMeta(self) catch |err| {
-        std.log.warn("ClusterNode syncIamFromMeta failed err={s}", .{@errorName(err)});
+        std.log.warn("ClusterNode syncIamFromMeta failed (will retry on reconcile) err={s}", .{@errorName(err)});
+        self.install.meta_reconcile_needed.store(true, .release);
         return;
     };
     gw_cfg.commitIamSnapshot(snap);

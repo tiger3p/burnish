@@ -221,7 +221,7 @@ fn buildCollectionInfo(
             }
             if (leader == 0) {
                 self.leader_lock.lockUncancelable(self.io);
-                leader = self.shard_leaders.get(p.shard_id) orelse 0;
+                leader = self.getShardLeaderHintLocked(p.shard_id) orelse 0;
                 self.leader_lock.unlock(self.io);
             }
             try raw_shards.append(aa, .{
@@ -542,7 +542,7 @@ fn executeCreateCollectionLocal(
         .ignore_unknown_fields = false,
         .duplicate_field_behavior = .@"error",
         .allocate = .alloc_always,
-    }) catch return error.InvalidCollectionRequest;
+    }) catch |err| return if (err == error.OutOfMemory) error.OutOfMemory else error.InvalidCollectionRequest;
 
     const new_schema = try buildSourceSchemaFromSpec(
         self.allocator,
@@ -801,7 +801,7 @@ fn handleUpdateCollectionSchema(
         .duplicate_field_behavior = .@"error",
         .parse_numbers = false,
         .allocate = .alloc_always,
-    }) catch return error.InvalidCollectionRequest;
+    }) catch |err| return if (err == error.OutOfMemory) error.OutOfMemory else error.InvalidCollectionRequest;
 
     const next_schema = try buildSourceSchemaFromSpec(
         self.allocator,
@@ -990,9 +990,26 @@ fn executeDropCollectionLocal(
             defer prg_buf.release();
             var prg_outcomes: std.ArrayList(shard_state.ItemOutcome) = .empty;
             defer prg_outcomes.deinit(self.allocator);
-            _ = self.submitToShardLeader(tsid, prg_buf, 15 * std.time.ns_per_s, &prg_outcomes) catch |err| {
-                std.log.warn("ClusterNode drop_collection kind={s} BRSHDPRG target shard={d} skipped: {s}", .{ input.kind, tsid, @errorName(err) });
-            };
+            var ok = false;
+            var attempt: usize = 0;
+            while (attempt < 3) : (attempt += 1) {
+                prg_outcomes.clearRetainingCapacity();
+                if (self.submitToShardLeader(tsid, prg_buf, 5 * std.time.ns_per_s, &prg_outcomes)) |_| {
+                    ok = true;
+                    break;
+                } else |err| {
+                    if (err == error.UnknownShard) {
+                        ok = true;
+                        break;
+                    }
+                    if (attempt + 1 == 3) {
+                        std.log.warn("ClusterNode drop_collection kind={s} BRSHDPRG target shard={d} deferred to reconcile: {s}", .{ input.kind, tsid, @errorName(err) });
+                    }
+                }
+            }
+            if (!ok) {
+                self.install.recordPendingReversePurge(self.allocator, self.io, tsid, input.kind);
+            }
         }
     }
 
@@ -1031,7 +1048,7 @@ fn handleAnalyzeText(
         if (!has_schema_read and !call.principal.allows(.read, kind)) return error.Forbidden;
         const sschema = self.retainSchema(kind) catch blk_sync: {
             cluster_control.syncMetaFromLeader(self);
-            cluster_control.syncSchemasFromMeta(self) catch {};
+            try cluster_control.syncSchemasFromMeta(self);
             break :blk_sync self.retainSchema(kind) catch return error.UnknownEntityKind;
         };
         defer sschema.release();
@@ -1077,7 +1094,7 @@ fn handleAnalyzeText(
                 .ignore_unknown_fields = false,
                 .duplicate_field_behavior = .@"error",
                 .allocate = .alloc_always,
-            }) catch return error.InvalidAnalyzerConfig;
+            }) catch |err| return if (err == error.OutOfMemory) error.OutOfMemory else error.InvalidAnalyzerConfig;
             fdef.analyzer = "default";
             fdef.analysis_chain = .{
                 .tokenizer = inline_spec.tokenizer,

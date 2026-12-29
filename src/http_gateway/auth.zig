@@ -189,28 +189,43 @@ fn nowUnixSecs(io: std.Io) u64 {
     return if (ns > 0) @intCast(@divTrunc(ns, std.time.ns_per_s)) else 0;
 }
 
+pub const ApiKeyAuthResult = union(enum) {
+    authenticated: sdk.ActAs,
+    unauthorized,
+    unavailable,
+};
+
 /// Verify an IAM API Key (`Authorization: Bearer brn_<id>_<secret>`) against `ClusterNode`
-/// and return the validated `sdk.ActAs` (`apikey:<id>`) if active & unexpired.
-pub fn authenticateApiKey(self: *Gateway, bearer: []const u8, obs: sdk.trace.Context) ?sdk.ActAs {
+/// and distinguish explicit authentication rejection (`.unauthorized` -> 401) from upstream
+/// transport/unavailability failures (`.unavailable` -> 503).
+pub fn authenticateApiKey(self: *Gateway, bearer: []const u8, obs: sdk.trace.Context) ApiKeyAuthResult {
     const uclient = self.client;
-    const domain = self.resolveDomainForClient(uclient) catch return null;
+    const domain = self.resolveDomainForClient(uclient) catch return .unavailable;
     var req: ?*sdk.Request = sdk.Request.iamAuthenticate(
         uclient.environment(),
         .{ .domain = domain, .kind = .api_key, .secret = bearer },
         uclient.defaultInputLimit(),
-    ) catch return null;
+    ) catch return .unavailable;
     defer if (req) |r| r.release();
 
-    const comp = uclient.callSyncCompletion(&req, Gateway.sdkCallOpts(uclient, obs)) catch return null;
+    const comp = uclient.callSyncCompletion(&req, Gateway.sdkCallOpts(uclient, obs)) catch return .unavailable;
     switch (comp) {
-        .transport => return null,
+        .transport => return .unavailable,
         .result => |res| {
             defer res.release();
-            if (res.value() != .iam_auth) return null;
-            const ar = res.value().iam_auth;
-            if (!ar.authenticated) return null;
-            const p = ar.principal orelse return null;
-            return sdk.ActAs.fromSlice(p.principal) catch null;
+            switch (res.value()) {
+                .iam_auth => |ar| {
+                    if (!ar.authenticated) return .unauthorized;
+                    const p = ar.principal orelse return .unauthorized;
+                    const act_as = sdk.ActAs.fromSlice(p.principal) catch return .unavailable;
+                    return .{ .authenticated = act_as };
+                },
+                .failure => |f| return switch (f.code) {
+                    .unauthorized => .unauthorized,
+                    else => .unavailable,
+                },
+                else => return .unavailable,
+            }
         },
     }
 }

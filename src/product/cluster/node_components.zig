@@ -9,9 +9,27 @@ const ShardWorker = shard_worker.ShardWorker;
 const shared_wal = @import("../journal/shared_wal.zig");
 
 /// An unmounted shard waiting for its final concurrent reader/cursor ref drop.
+/// Stores `dir_path` inline (max `"shards/retired-{u64}-{u64}"` <= 56 bytes) so
+/// shard retirement never fails on OOM or leaks retired directories.
 pub const RetiredShard = struct {
     worker: *ShardWorker,
-    dir_path: ?[]u8 = null,
+    dir_path_buf: [96]u8 = undefined,
+    dir_path_len: u8 = 0,
+
+    pub fn init(worker: *ShardWorker, path: ?[]const u8) RetiredShard {
+        var r = RetiredShard{ .worker = worker };
+        if (path) |p| {
+            const n = @min(p.len, r.dir_path_buf.len);
+            @memcpy(r.dir_path_buf[0..n], p[0..n]);
+            r.dir_path_len = @intCast(n);
+        }
+        return r;
+    }
+
+    pub fn dirPath(self: *const RetiredShard) ?[]const u8 {
+        if (self.dir_path_len == 0) return null;
+        return self.dir_path_buf[0..self.dir_path_len];
+    }
 };
 
 /// Owns retired shard queue, deferred reap flag, async reap coordination, and unique retired directory sequence.
@@ -52,7 +70,7 @@ pub const RetiredShardQueue = struct {
 
     /// Reclaims every retired shard whose refcount has dropped to 0.
     /// Returns true iff at least one shard was destroyed.
-    pub fn reap(self: *RetiredShardQueue, a: A, io: std.Io, node_dir: std.Io.Dir) bool {
+    pub fn reap(self: *RetiredShardQueue, _: A, io: std.Io, node_dir: std.Io.Dir) bool {
         var reaped_any = false;
         while (true) {
             var batch: [16]RetiredShard = undefined;
@@ -74,13 +92,12 @@ pub const RetiredShardQueue = struct {
             if (n == 0) break;
 
             reaped_any = true;
-            for (batch[0..n]) |entry| {
+            for (batch[0..n]) |*entry| {
                 var sdir = entry.worker.dir;
                 entry.worker.destroy();
                 sdir.close(io);
-                if (entry.dir_path) |p| {
+                if (entry.dirPath()) |p| {
                     node_dir.deleteTree(io, p) catch {};
-                    a.free(p);
                 }
             }
             if (n < batch.len) break;
@@ -91,13 +108,12 @@ pub const RetiredShardQueue = struct {
     /// Shutdown teardown after all readers/cursors have stopped.
     pub fn destroyAll(self: *RetiredShardQueue, a: A, io: std.Io, node_dir: std.Io.Dir) void {
         _ = self.reap(a, io, node_dir);
-        for (self.items.items) |entry| {
+        for (self.items.items) |*entry| {
             var sdir = entry.worker.dir;
             entry.worker.destroy();
             sdir.close(io);
-            if (entry.dir_path) |p| {
+            if (entry.dirPath()) |p| {
                 node_dir.deleteTree(io, p) catch {};
-                a.free(p);
             }
         }
         self.items.deinit(a);
@@ -179,6 +195,41 @@ pub const InstallCoordinator = struct {
     boot_layout_reconciled: std.atomic.Value(bool) = .init(false),
     meta_reconcile_needed: std.atomic.Value(bool) = .init(false),
     boot_unmounted_wal: std.AutoHashMapUnmanaged(t.GroupId, shared_wal.RecoveredGroup) = .empty,
+    /// Raft groups whose in-memory state was detached but whose durable WAL tombstone
+    /// (`wal.resetGroup`) failed (e.g. `ENOSPC`/EIO) and must be committed before any remount.
+    pending_wal_tombstones: std.AutoHashMapUnmanaged(t.GroupId, void) = .empty,
+    /// Surviving target shards whose `BRSHDPRG` reverse-edge purge failed during
+    /// `drop_collection` and must be retried in background reconciliation.
+    pending_reverse_purges: std.ArrayList(PendingReversePurge) = .empty,
+
+    pub const PendingReversePurge = struct {
+        target_shard_id: u64,
+        source_kind: []u8,
+    };
+
+    pub fn recordPendingWalTombstone(self: *InstallCoordinator, a: A, gid: t.GroupId) void {
+        self.pending_wal_tombstones.put(a, gid, {}) catch {};
+        self.meta_reconcile_needed.store(true, .release);
+    }
+
+    pub fn recordPendingReversePurge(self: *InstallCoordinator, a: A, io: std.Io, target_shard_id: u64, source_kind: []const u8) void {
+        self.job_lock.lockUncancelable(io);
+        defer self.job_lock.unlock(io);
+        for (self.pending_reverse_purges.items) |it| {
+            if (it.target_shard_id == target_shard_id and std.mem.eql(u8, it.source_kind, source_kind)) {
+                self.meta_reconcile_needed.store(true, .release);
+                return;
+            }
+        }
+        const kdup = a.dupe(u8, source_kind) catch {
+            self.meta_reconcile_needed.store(true, .release);
+            return;
+        };
+        self.pending_reverse_purges.append(a, .{ .target_shard_id = target_shard_id, .source_kind = kdup }) catch {
+            a.free(kdup);
+        };
+        self.meta_reconcile_needed.store(true, .release);
+    }
 
     pub fn tryBeginGroup(self: *InstallCoordinator, a: A, io: std.Io, group: t.GroupId) bool {
         self.job_lock.lockUncancelable(io);
@@ -248,6 +299,9 @@ pub const InstallCoordinator = struct {
         var bwit = self.boot_unmounted_wal.valueIterator();
         while (bwit.next()) |rg| rg.deinit(a);
         self.boot_unmounted_wal.deinit(a);
+        self.pending_wal_tombstones.deinit(a);
+        for (self.pending_reverse_purges.items) |it| a.free(it.source_kind);
+        self.pending_reverse_purges.deinit(a);
     }
 };
 

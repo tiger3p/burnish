@@ -263,13 +263,28 @@ pub fn reconcileOrphanedBackupRestoreTasks(self: *ClusterNode) void {
         failed.phase = @intFromEnum(wire.backup.BackupPhase.failed);
         failed.completed = @max(cur_idx, failed.started);
         failed.message = "coordinator_lost";
-        commitBackupTask(self, failed) catch {};
+        commitBackupTask(self, failed) catch |err| {
+            std.log.warn("ClusterNode reconcile orphan backup task failed (will retry): {s}", .{@errorName(err)});
+            self.install.meta_reconcile_needed.store(true, .release);
+        };
     }
 
     var aborted_restore_ids: std.ArrayList([16]u8) = .empty;
     defer aborted_restore_ids.deinit(self.allocator);
     var completed_restore_ids: std.ArrayList([16]u8) = .empty;
     defer completed_restore_ids.deinit(self.allocator);
+    if (active_restores.items.len != 0) {
+        aborted_restore_ids.ensureTotalCapacity(self.allocator, active_restores.items.len) catch {
+            self.install.meta_reconcile_needed.store(true, .release);
+            return;
+        };
+        completed_restore_ids.ensureTotalCapacity(self.allocator, active_restores.items.len) catch {
+            self.install.meta_reconcile_needed.store(true, .release);
+            return;
+        };
+    }
+    var any_completed = false;
+    var any_aborted = false;
     var aborted_mid_cutover = false;
     for (active_restores.items) |cand| {
         const tr = cand.rec;
@@ -280,8 +295,12 @@ pub fn reconcileOrphanedBackupRestoreTasks(self: *ClusterNode) void {
             done_rec.completed = @max(cur_idx, done_rec.started);
             done_rec.message = "ok";
             if (commitRestoreTask(self, done_rec)) |_| {
-                completed_restore_ids.append(self.allocator, tr.id) catch {};
-            } else |_| {}
+                completed_restore_ids.appendAssumeCapacity(tr.id);
+                any_completed = true;
+            } else |err| {
+                std.log.warn("ClusterNode reconcile orphan completed restore failed (will retry): {s}", .{@errorName(err)});
+                self.install.meta_reconcile_needed.store(true, .release);
+            }
             continue;
         }
         const fenced = cluster_control.fenceTopologyEpoch(self, tr.expected_epoch);
@@ -304,8 +323,12 @@ pub fn reconcileOrphanedBackupRestoreTasks(self: *ClusterNode) void {
             done_rec.completed = @max(cur_idx, done_rec.started);
             done_rec.message = "ok";
             if (commitRestoreTask(self, done_rec)) |_| {
-                completed_restore_ids.append(self.allocator, rf.id) catch {};
-            } else |_| {}
+                completed_restore_ids.appendAssumeCapacity(rf.id);
+                any_completed = true;
+            } else |err| {
+                std.log.warn("ClusterNode reconcile orphan completed restore failed (will retry): {s}", .{@errorName(err)});
+                self.install.meta_reconcile_needed.store(true, .release);
+            }
             continue;
         }
         if (!fenced) continue;
@@ -315,12 +338,16 @@ pub fn reconcileOrphanedBackupRestoreTasks(self: *ClusterNode) void {
         failed.completed = @max(cur_idx, failed.started);
         failed.message = if (was_rebuilding) "cutover_fenced:coordinator_lost" else "coordinator_lost";
         if (commitRestoreTask(self, failed)) |_| {
-            aborted_restore_ids.append(self.allocator, rf.id) catch {};
+            aborted_restore_ids.appendAssumeCapacity(rf.id);
+            any_aborted = true;
             if (was_rebuilding) aborted_mid_cutover = true;
-        } else |_| {}
+        } else |err| {
+            std.log.warn("ClusterNode reconcile orphan aborted restore failed (will retry): {s}", .{@errorName(err)});
+            self.install.meta_reconcile_needed.store(true, .release);
+        }
     }
 
-    if (completed_restore_ids.items.len != 0 or aborted_restore_ids.items.len != 0) {
+    if (any_completed or any_aborted) {
         if (cluster_restore.collectLiveClusterNodeIds(self, self.allocator)) |live_nodes| {
             defer self.allocator.free(live_nodes);
             for (completed_restore_ids.items) |rid| {
@@ -329,8 +356,11 @@ pub fn reconcileOrphanedBackupRestoreTasks(self: *ClusterNode) void {
             for (aborted_restore_ids.items) |rid| {
                 cluster_restore.cleanupRestoreStagingAcrossNodes(self, rid, live_nodes);
             }
-        } else |_| {}
-        if (completed_restore_ids.items.len != 0) {
+        } else |err| {
+            std.log.warn("ClusterNode reconcile restore staging cleanup failed to list live nodes: {s}", .{@errorName(err)});
+            self.install.meta_reconcile_needed.store(true, .release);
+        }
+        if (any_completed) {
             cluster_restore.unpauseAllLivePlacementsBestEffort(self);
             cluster_control.unfreezeAllLiveShardsIfIdle(self);
             cluster_rebalance.broadcastMetaSync(self);
@@ -441,6 +471,52 @@ pub fn commitRestoreTask(self: *ClusterNode, rec: meta_state.RestoreTaskRecord) 
     try meta_task.commit(self, .{ .put_restore_task = rec }, 10 * std.time.ns_per_s);
 }
 
+pub fn commitTerminalBackupTask(self: *ClusterNode, rec: meta_state.BackupTaskRecord) !void {
+    var attempt: u8 = 0;
+    var last_err: anyerror = error.MetaLeaderUnavailable;
+    while (attempt < 3) : (attempt += 1) {
+        if (self.stopping.load(.acquire)) return error.NodeStopped;
+        commitBackupTask(self, rec) catch |err| {
+            last_err = err;
+            if (err == error.OutOfMemory or err == error.NoSpaceLeft) return err;
+            const wait_ms: u64 = 50 * (@as(u64, attempt) + 1);
+            self.raft_lock.lockUncancelable(self.io);
+            if (!self.stopping.load(.acquire)) {
+                self.raft_cond.waitTimeout(self.io, &self.raft_lock, .{
+                    .duration = .{ .raw = .fromNanoseconds(@intCast(wait_ms * std.time.ns_per_ms)), .clock = .awake },
+                }) catch {};
+            }
+            self.raft_lock.unlock(self.io);
+            continue;
+        };
+        return;
+    }
+    return last_err;
+}
+
+pub fn commitTerminalRestoreTask(self: *ClusterNode, rec: meta_state.RestoreTaskRecord) !void {
+    var attempt: u8 = 0;
+    var last_err: anyerror = error.MetaLeaderUnavailable;
+    while (attempt < 3) : (attempt += 1) {
+        if (self.stopping.load(.acquire)) return error.NodeStopped;
+        commitRestoreTask(self, rec) catch |err| {
+            last_err = err;
+            if (err == error.OutOfMemory or err == error.NoSpaceLeft) return err;
+            const wait_ms: u64 = 50 * (@as(u64, attempt) + 1);
+            self.raft_lock.lockUncancelable(self.io);
+            if (!self.stopping.load(.acquire)) {
+                self.raft_cond.waitTimeout(self.io, &self.raft_lock, .{
+                    .duration = .{ .raw = .fromNanoseconds(@intCast(wait_ms * std.time.ns_per_ms)), .clock = .awake },
+                }) catch {};
+            }
+            self.raft_lock.unlock(self.io);
+            continue;
+        };
+        return;
+    }
+    return last_err;
+}
+
 pub fn callShardLeaderOrVoter(
     self: *ClusterNode,
     a: A,
@@ -542,7 +618,7 @@ fn finishBackupExecution(
     repo: *BackupRepo,
     input: wire.backup.BackupInput,
     rec: *meta_state.BackupTaskRecord,
-) void {
+) !void {
     self.backup_state.store(1, .release);
     if (executeOnlineBackup(self, a, repo, input, rec)) |_| {
         const now_sec: u64 = @intCast(@max(@divFloor(std.Io.Clock.real.now(self.io).nanoseconds, std.time.ns_per_s), 0));
@@ -559,7 +635,11 @@ fn finishBackupExecution(
         rec.phase = @intFromEnum(wire.backup.BackupPhase.failed);
         rec.completed = nextMetaCompletionIndex(self, rec.started);
         rec.message = @errorName(err);
-        commitBackupTask(self, rec.*) catch {};
+        commitTerminalBackupTask(self, rec.*) catch |cerr| {
+            std.log.warn("ClusterNode backup terminal failed commit failed: {s}", .{@errorName(cerr)});
+            self.install.meta_reconcile_needed.store(true, .release);
+            return cerr;
+        };
         self.obs.recordLifecycle(.{
             .level = .err,
             .event = .backup_failed,
@@ -605,7 +685,10 @@ const AsyncBackupJob = struct {
             self.rec.phase = @intFromEnum(wire.backup.BackupPhase.failed);
             self.rec.completed = nextMetaCompletionIndex(node, self.rec.started);
             self.rec.message = @errorName(err);
-            commitBackupTask(node, self.rec) catch {};
+            commitTerminalBackupTask(node, self.rec) catch |cerr| {
+                std.log.warn("ClusterNode async backup openOrInit terminal commit failed: {s}", .{@errorName(cerr)});
+                node.install.meta_reconcile_needed.store(true, .release);
+            };
             return;
         };
         defer repo.deinit();
@@ -615,7 +698,10 @@ const AsyncBackupJob = struct {
             self.rec.phase = @intFromEnum(wire.backup.BackupPhase.failed);
             self.rec.completed = nextMetaCompletionIndex(node, self.rec.started);
             self.rec.message = @errorName(err);
-            commitBackupTask(node, self.rec) catch {};
+            commitTerminalBackupTask(node, self.rec) catch |cerr| {
+                std.log.warn("ClusterNode async backup validateRepo terminal commit failed: {s}", .{@errorName(cerr)});
+                node.install.meta_reconcile_needed.store(true, .release);
+            };
             return;
         };
 
@@ -626,7 +712,10 @@ const AsyncBackupJob = struct {
             .parent_backup_id = self.parent_backup_id,
             .wait_terminal = true,
         };
-        finishBackupExecution(node, a, &repo, inp, &self.rec);
+        finishBackupExecution(node, a, &repo, inp, &self.rec) catch |cerr| {
+            std.log.warn("ClusterNode async backup finishBackupExecution terminal commit failed: {s}", .{@errorName(cerr)});
+            node.install.meta_reconcile_needed.store(true, .release);
+        };
     }
 };
 
@@ -663,7 +752,10 @@ const AsyncRestoreJob = struct {
             self.rec.phase = @intFromEnum(wire.backup.RestorePhase.failed);
             self.rec.completed = nextMetaCompletionIndex(node, self.rec.started);
             self.rec.message = @errorName(err);
-            commitRestoreTask(node, self.rec) catch {};
+            commitTerminalRestoreTask(node, self.rec) catch |cerr| {
+                std.log.warn("ClusterNode async restore openExisting terminal commit failed: {s}", .{@errorName(cerr)});
+                node.install.meta_reconcile_needed.store(true, .release);
+            };
             return;
         };
         defer repo.deinit();
@@ -672,7 +764,10 @@ const AsyncRestoreJob = struct {
             self.rec.phase = @intFromEnum(wire.backup.RestorePhase.failed);
             self.rec.completed = nextMetaCompletionIndex(node, self.rec.started);
             self.rec.message = @errorName(err);
-            commitRestoreTask(node, self.rec) catch {};
+            commitTerminalRestoreTask(node, self.rec) catch |cerr| {
+                std.log.warn("ClusterNode async restore validateRepo terminal commit failed: {s}", .{@errorName(cerr)});
+                node.install.meta_reconcile_needed.store(true, .release);
+            };
             return;
         };
 
@@ -680,13 +775,19 @@ const AsyncRestoreJob = struct {
             self.rec.phase = @intFromEnum(wire.backup.RestorePhase.failed);
             self.rec.completed = nextMetaCompletionIndex(node, self.rec.started);
             self.rec.message = @errorName(err);
-            commitRestoreTask(node, self.rec) catch {};
+            commitTerminalRestoreTask(node, self.rec) catch |cerr| {
+                std.log.warn("ClusterNode async restore readManifest terminal commit failed: {s}", .{@errorName(cerr)});
+                node.install.meta_reconcile_needed.store(true, .release);
+            };
             return;
         };
         defer manifest.deinit(a);
 
         var msg_buf: [128]u8 = undefined;
-        cluster_restore.finishRestoreExecution(node, a, &repo, &manifest, self.id, self.kinds, &self.rec, &msg_buf);
+        cluster_restore.finishRestoreExecution(node, a, &repo, &manifest, self.id, self.kinds, &self.rec, &msg_buf) catch |cerr| {
+            std.log.warn("ClusterNode async restore finishRestoreExecution terminal commit failed: {s}", .{@errorName(cerr)});
+            node.install.meta_reconcile_needed.store(true, .release);
+        };
     }
 };
 
@@ -917,7 +1018,10 @@ pub fn handleBackupRpc(
                         r.phase = @intFromEnum(wire.backup.BackupPhase.failed);
                         r.completed = nextMetaCompletionIndex(n, r.started);
                         r.message = @errorName(e);
-                        commitBackupTask(n, r.*) catch {};
+                        commitTerminalBackupTask(n, r.*) catch |cerr| {
+                            std.log.warn("ClusterNode async backup start-fail commit failed: {s}", .{@errorName(cerr)});
+                            n.install.meta_reconcile_needed.store(true, .release);
+                        };
                     }
                 }.mark;
                 if (self.stopping.load(.acquire)) {
@@ -959,7 +1063,7 @@ pub fn handleBackupRpc(
                 }
             }
 
-            finishBackupExecution(self, a, &repo, input, &rec);
+            try finishBackupExecution(self, a, &repo, input, &rec);
             return gw_output.Encoded.backup(out_env, backupTaskToWire(rec, null), limits);
         },
         .get_restore => {
@@ -1172,7 +1276,10 @@ pub fn handleBackupRpc(
                         r.phase = @intFromEnum(wire.backup.RestorePhase.failed);
                         r.completed = nextMetaCompletionIndex(n, r.started);
                         r.message = @errorName(e);
-                        commitRestoreTask(n, r.*) catch {};
+                        commitTerminalRestoreTask(n, r.*) catch |cerr| {
+                            std.log.warn("ClusterNode async restore start-fail commit failed: {s}", .{@errorName(cerr)});
+                            n.install.meta_reconcile_needed.store(true, .release);
+                        };
                     }
                 }.mark;
                 if (self.stopping.load(.acquire)) {
@@ -1233,7 +1340,7 @@ pub fn handleBackupRpc(
             }
 
             var msg_buf: [128]u8 = undefined;
-            cluster_restore.finishRestoreExecution(self, a, &repo, &manifest, input.id, input.kinds, &rec, &msg_buf);
+            try cluster_restore.finishRestoreExecution(self, a, &repo, &manifest, input.id, input.kinds, &rec, &msg_buf);
             return gw_output.Encoded.restore(out_env, restoreTaskToWire(rec, null), limits);
         },
         else => return error.UnsupportedMethod,

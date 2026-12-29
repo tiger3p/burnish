@@ -13,7 +13,7 @@ All mutexes across `src/product/cluster/` and `src/product/shard/` MUST be acqui
 | **2** | `ClusterNode.raft_lock` | `ClusterNode` | Protects `raft_host`, `meta`, `inflight_waiters`, and `rev.{reverse_queue,inflight_local_revs}`. Never held across disk `fsync` or Core indexing. |
 | **3** | `ShardWorker.apply.lock` | `ShardWorker.ApplyQueueState` | Per-shard strict FIFO commit apply queue. **Strict order: `apply.lock` → `ShardWorker.lock` (NEVER reverse).** |
 | **4** | `ShardWorker.lock` | `ShardWorker` | Protects shard `engine` mutations, `closed_ts` waits, `bulk` coalescing buffer, `backup` lease, and checkpoint receipts. |
-| **5** | `ClusterNode.leader_lock` | `ClusterNode` | Protects `shard_leaders`, `shard_leader_terms`, `route_cache`, `route_meta_snap`. Short critical sections only. |
+| **5** | `ClusterNode.leader_lock` | `ClusterNode` | Protects `shard_leaders` (atomic `(node, term)` hints), `route_cache`, `route_meta_snap`. Short critical sections only. |
 | **5** | `ClusterNode.schema_lock` | `ClusterNode` | Protects `schemas` map (retained `*Schema` pointers). |
 | **5** | `ClusterNode.ingest_lock` | `ClusterNode` | Protects `ingest_sessions` metadata. |
 | **6** | `ClusterNode.queue_lock` | `ClusterNode` | Pure-leaf proposal/inbound-raft coalescing queue (never blocks behind `F_FULLFSYNC`). |

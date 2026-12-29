@@ -549,12 +549,12 @@ pub fn main(init: std.process.Init) !void {
         for (extra_clients.items) |ec| ec.client.close();
         if (gateway) |g| g.destroy();
         for (extra_clients.items) |ec| {
-            ec.client.join() catch {};
-            ec.client.destroy() catch {};
+            ec.client.join() catch |err| std.log.err("burnish-http bound client join failed: {s}", .{@errorName(err)});
+            ec.client.destroy() catch |err| std.log.err("burnish-http bound client destroy failed (resource leak): {s}", .{@errorName(err)});
         }
         extra_clients.deinit(a);
-        client.join() catch {};
-        client.destroy() catch {};
+        client.join() catch |err| std.log.err("burnish-http primary client join failed: {s}", .{@errorName(err)});
+        client.destroy() catch |err| std.log.err("burnish-http primary client destroy failed (resource leak): {s}", .{@errorName(err)});
     }
     try client.awaitReady();
 

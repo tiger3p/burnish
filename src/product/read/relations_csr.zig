@@ -256,40 +256,40 @@ const CoreGraph = struct {
         return try self.source_fsst.decodeAlloc(out_arena, raw);
     }
 
-    fn targetKeyEql(self: *const CoreGraph, tid: u32, key: []const u8) bool {
+    fn targetKeyEql(self: *const CoreGraph, tid: u32, key: []const u8) !bool {
         const raw = self.targetRawSlice(tid);
         if (!self.target_compressed) return std.mem.eql(u8, raw, key);
         var stack_buf: [512]u8 = undefined;
         if (self.target_max_len <= stack_buf.len) {
-            const dec = self.target_fsst.decode(raw, &stack_buf) catch return false;
+            const dec = try self.target_fsst.decode(raw, &stack_buf);
             return std.mem.eql(u8, dec, key);
         }
-        const heap_dec = self.target_fsst.decodeAlloc(self.allocator, raw) catch return false;
+        const heap_dec = try self.target_fsst.decodeAlloc(self.allocator, raw);
         defer self.allocator.free(heap_dec);
         return std.mem.eql(u8, heap_dec, key);
     }
 
-    fn sourceKeyEql(self: *const CoreGraph, sid: u32, key: []const u8) bool {
+    fn sourceKeyEql(self: *const CoreGraph, sid: u32, key: []const u8) !bool {
         const raw = self.sourceRawSlice(sid);
         if (!self.source_compressed) return std.mem.eql(u8, raw, key);
         var stack_buf: [512]u8 = undefined;
         if (self.source_max_len <= stack_buf.len) {
-            const dec = self.source_fsst.decode(raw, &stack_buf) catch return false;
+            const dec = try self.source_fsst.decode(raw, &stack_buf);
             return std.mem.eql(u8, dec, key);
         }
-        const heap_dec = self.source_fsst.decodeAlloc(self.allocator, raw) catch return false;
+        const heap_dec = try self.source_fsst.decodeAlloc(self.allocator, raw);
         defer self.allocator.free(heap_dec);
         return std.mem.eql(u8, heap_dec, key);
     }
 
-    fn lookupTarget(self: *const CoreGraph, key: []const u8) ?u32 {
+    fn lookupTarget(self: *const CoreGraph, key: []const u8) !?u32 {
         if (self.target_hash.len == 0) return null;
         const mask = self.target_hash.len - 1;
         var slot: usize = @intCast(hashKey(key) & mask);
         while (true) {
             const tid = self.target_hash[slot];
             if (tid == empty_slot) return null;
-            if (self.targetKeyEql(tid, key)) return tid;
+            if (try self.targetKeyEql(tid, key)) return tid;
             slot = (slot + 1) & mask;
         }
     }
@@ -313,14 +313,14 @@ const CoreGraph = struct {
         return null;
     }
 
-    fn lookupSource(self: *const CoreGraph, kind_idx: u16, key: []const u8) ?u32 {
+    fn lookupSource(self: *const CoreGraph, kind_idx: u16, key: []const u8) !?u32 {
         if (self.source_hash.len == 0) return null;
         const mask = self.source_hash.len - 1;
         var slot: usize = @intCast(hashSource(kind_idx, key) & mask);
         while (true) {
             const sid = self.source_hash[slot];
             if (sid == empty_slot) return null;
-            if (self.source_kind_idx[sid] == kind_idx and self.sourceKeyEql(sid, key)) return sid;
+            if (self.source_kind_idx[sid] == kind_idx and try self.sourceKeyEql(sid, key)) return sid;
             slot = (slot + 1) & mask;
         }
     }
@@ -1563,7 +1563,7 @@ pub const DenseReverse = struct {
                         const key = try r.blob();
                         try r.end();
                         if (!std.mem.eql(u8, kind, core.target_kind)) continue;
-                        if (core.lookupTarget(key)) |tid| bitSet(target_live, tid);
+                        if (try core.lookupTarget(key)) |tid| bitSet(target_live, tid);
                     }
                 }
             } else {
@@ -1577,7 +1577,7 @@ pub const DenseReverse = struct {
                     const key = try r.blob();
                     try r.end();
                     if (!std.mem.eql(u8, kind, core.target_kind)) continue;
-                    if (core.lookupTarget(key)) |tid| bitSet(target_live, tid);
+                    if (try core.lookupTarget(key)) |tid| bitSet(target_live, tid);
                 }
             }
         }
@@ -1734,7 +1734,7 @@ pub const DenseReverse = struct {
             if (!std.mem.eql(u8, kind, core.target_kind)) continue;
             const key = try r.blob();
             try r.end();
-            const tid = core.lookupTarget(key) orelse continue;
+            const tid = (try core.lookupTarget(key)) orelse continue;
             if (entry.value.len >= 1 and entry.value[0] == 1) {
                 bitSet(patched, tid);
             } else {
@@ -1763,7 +1763,7 @@ pub const DenseReverse = struct {
             const key = try r.blob();
             try r.end();
             const sk_idx = core.lookupSourceKind(kind) orelse continue;
-            const sid = core.lookupSource(sk_idx, key) orelse continue;
+            const sid = (try core.lookupSource(sk_idx, key)) orelse continue;
             if (entry.value.len < source_value_bytes) return error.CorruptReadImage;
             if (entry.value[0] != 1 or readSourceEpoch(entry.value) != core.base_source_epoch[sid]) {
                 bitClear(words, sid);
@@ -1880,9 +1880,9 @@ pub const DenseReverse = struct {
                     const edge_epoch = std.mem.readInt(u64, epoch_bytes[0..8], .big);
 
                     if (entry.value[0] == 0) {
-                        if (core_arg.lookupTarget(tkey)) |tid| {
+                        if (try core_arg.lookupTarget(tkey)) |tid| {
                             if (core_arg.lookupSourceKind(skind)) |sk_idx| {
-                                if (core_arg.lookupSource(sk_idx, skey)) |sid| {
+                                if (try core_arg.lookupSource(sk_idx, skey)) |sid| {
                                     if (edge_epoch == core_arg.base_source_epoch[sid]) {
                                         try suppressed_arg.put(scratch_arg, (@as(u64, tid) << 32) | sid, {});
                                     }
@@ -1905,7 +1905,7 @@ pub const DenseReverse = struct {
                     const target_is_live: bool = if (has_last_tkey_arg.* and std.mem.eql(u8, tkey, last_tkey_buf_arg[0..last_tkey_len_arg.*]))
                         last_tkey_live_arg.*
                     else blk_live: {
-                        const live = if (core_arg.lookupTarget(tkey)) |tid|
+                        const live = if (try core_arg.lookupTarget(tkey)) |tid|
                             bitGet(target_live_arg, tid)
                         else blk_ent: {
                             const target_entity = entry.key[field_blob_len_arg..target_end];
@@ -1931,7 +1931,7 @@ pub const DenseReverse = struct {
                     }
 
                     if (core_arg.lookupSourceKind(skind)) |sk_idx| {
-                        if (core_arg.lookupSource(sk_idx, skey)) |sid| {
+                        if (try core_arg.lookupSource(sk_idx, skey)) |sid| {
                             if (sip_arg) |f| if (!f.contains(core_arg.source_stable_ids[sid])) return;
                             bitSet(seen_sources_arg, sid);
                             return;
@@ -1993,7 +1993,7 @@ pub const DenseReverse = struct {
                 switch (target_filter) {
                     .keys => |targets| {
                         for (targets) |tkey| {
-                            const tid = core.lookupTarget(tkey) orelse continue;
+                            const tid = (try core.lookupTarget(tkey)) orelse continue;
                             if (!bitGet(target_live, tid)) continue;
                             const start = csr.offsets[tid];
                             const end = csr.offsets[tid + 1];
@@ -2117,7 +2117,7 @@ pub const DenseReverse = struct {
             if (core.lookupSourceKind(ex.kind)) |ex_kidx| {
                 var ex_it = ex.keys.keyIterator();
                 while (ex_it.next()) |ek| {
-                    if (core.lookupSource(ex_kidx, ek.*)) |sid| {
+                    if (try core.lookupSource(ex_kidx, ek.*)) |sid| {
                         bitClear(seen_sources, sid);
                     }
                 }
@@ -2333,9 +2333,9 @@ pub const DenseReverse = struct {
                     const edge_epoch = std.mem.readInt(u64, epoch_bytes[0..8], .big);
 
                     if (entry.value[0] == 0) {
-                        if (core_arg.lookupTarget(tkey)) |tid| {
+                        if (try core_arg.lookupTarget(tkey)) |tid| {
                             if (core_arg.lookupSourceKind(skind)) |sk_idx| {
-                                if (core_arg.lookupSource(sk_idx, skey)) |sid| {
+                                if (try core_arg.lookupSource(sk_idx, skey)) |sid| {
                                     if (edge_epoch == core_arg.base_source_epoch[sid]) {
                                         try suppressed_arg.put(scratch_arg, (@as(u64, tid) << 32) | sid, {});
                                     }
@@ -2354,7 +2354,7 @@ pub const DenseReverse = struct {
                     const target_is_live: bool = if (has_last_tkey_arg.* and std.mem.eql(u8, tkey, last_tkey_buf_arg[0..last_tkey_len_arg.*]))
                         last_tkey_live_arg.*
                     else blk_live: {
-                        const live = if (core_arg.lookupTarget(tkey)) |tid|
+                        const live = if (try core_arg.lookupTarget(tkey)) |tid|
                             bitGet(target_live_arg, tid)
                         else blk_ent: {
                             const target_entity = entry.key[field_blob_len_arg..target_end];
@@ -2380,7 +2380,7 @@ pub const DenseReverse = struct {
                     }
 
                     if (core_arg.lookupSourceKind(skind)) |sk_idx| {
-                        if (core_arg.lookupSource(sk_idx, skey)) |sid| {
+                        if (try core_arg.lookupSource(sk_idx, skey)) |sid| {
                             const s_stid = core_arg.source_stable_ids[sid];
                             if (source_filter_arg) |sf| if (!sf.contains(s_stid)) return;
                             if (sip_arg) |f| if (!f.contains(s_stid)) return;
@@ -2667,7 +2667,7 @@ pub const DenseReverse = struct {
         };
         const lists = try scratch.alloc(Slice, required_targets.len);
         for (required_targets, lists) |tkey, *slot| {
-            const tid = core.lookupTarget(tkey) orelse return &.{};
+            const tid = (try core.lookupTarget(tkey)) orelse return &.{};
             if (!bitGet(self.base_target_live, tid)) return &.{};
             const s = csr.offsets[tid];
             const e = csr.offsets[tid + 1];

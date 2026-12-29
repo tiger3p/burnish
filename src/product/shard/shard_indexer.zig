@@ -189,7 +189,7 @@ pub const ShardIndexer = struct {
         const account = try Account.create(env, .{ .disk = limits.disk });
         errdefer account.release();
         const lane = try Lane.create(env, dir, shard_id, boot, s, limits, account);
-        errdefer lane.destroy() catch unreachable;
+        errdefer lane.deinit();
         lane.enable_memory_delta = true;
 
         var init_builder = try generations.Builder.create(env, shard_id, s, null);
@@ -427,7 +427,7 @@ pub const ShardIndexer = struct {
         var stage_boot: [16]u8 = undefined;
         try self.env.io.randomSecure(&stage_boot);
         const stage_lane = try Lane.create(self.env, self.dir, self.shard_id, stage_boot, next_s, self.lane_limits, acct);
-        errdefer stage_lane.destroy() catch unreachable;
+        errdefer stage_lane.deinit();
         stage_lane.enable_memory_delta = true;
 
         var init_builder = try generations.Builder.create(self.env, self.shard_id, next_s, null);
@@ -546,9 +546,9 @@ pub const ShardIndexer = struct {
 
     pub fn deinit(self: *ShardIndexer) void {
         self.current.release();
-        for (self.extra_lanes.items) |el| el.destroy() catch unreachable;
+        for (self.extra_lanes.items) |el| el.deinit();
         self.extra_lanes.deinit(self.allocator);
-        self.lane.destroy() catch unreachable;
+        self.lane.deinit();
         self.account.release();
         self.schema.release();
         self.* = undefined;
@@ -1152,7 +1152,7 @@ pub const ShardIndexer = struct {
             bh.update(&std.mem.toBytes(lane_idx));
             const lane_boot = bh.finalResult()[0..16].*;
             const el = try Lane.create(self.env, self.dir, self.shard_id, lane_boot, self.schema, aux_limits, self.account);
-            errdefer el.destroy() catch unreachable;
+            errdefer el.deinit();
             try self.extra_lanes.append(self.allocator, el);
         }
 

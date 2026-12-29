@@ -338,36 +338,45 @@ pub const PageStore = struct {
     /// Evict every open page cursor that pins `shard_id` (called on `unmountLocalShard`)
     /// so retired shards do not stay pinned for the 5-minute cursor TTL.
     pub fn evictShard(self: *PageStore, shard_id: u64) void {
-        var evicted: std.ArrayList(*PageEntry) = .empty;
-        defer {
-            for (evicted.items) |e| e.release();
-            evicted.deinit(self.allocator);
-        }
-        var keys: std.ArrayList([32]u8) = .empty;
-        defer keys.deinit(self.allocator);
+        // Zero-alloc fixed stack batches ensure OOM can never leave stale page cursors
+        // pinning an unmounted shard while still releasing entries outside `self.lock` (`ZS-484`).
+        while (true) {
+            var keys: [32][32]u8 = undefined;
+            var key_n: usize = 0;
+            var batch_entries: [32]*PageEntry = undefined;
+            var entry_n: usize = 0;
 
-        self.lock.lockUncancelable(self.io);
-        var it = self.entries.iterator();
-        while (it.next()) |kv| {
-            const e = kv.value_ptr.*;
-            var hits = false;
-            for (e.pins) |p| {
-                if (p.shard_id == shard_id) {
-                    hits = true;
-                    break;
+            self.lock.lockUncancelable(self.io);
+            var it = self.entries.iterator();
+            while (it.next()) |kv| {
+                const e = kv.value_ptr.*;
+                var hits = false;
+                for (e.pins) |p| {
+                    if (p.shard_id == shard_id) {
+                        hits = true;
+                        break;
+                    }
+                }
+                if (hits) {
+                    keys[key_n] = kv.key_ptr.*;
+                    key_n += 1;
+                    if (key_n == keys.len) break;
                 }
             }
-            if (hits) keys.append(self.allocator, kv.key_ptr.*) catch {};
-        }
-        for (keys.items) |k| {
-            if (self.entries.fetchRemove(k)) |kv| {
-                kv.value.closed = true;
-                self.cached_bytes -|= kv.value.totalCachedBytes();
-                kv.value.cond.broadcast(self.io);
-                evicted.append(self.allocator, kv.value) catch kv.value.release();
+            for (keys[0..key_n]) |k| {
+                if (self.entries.fetchRemove(k)) |kv| {
+                    kv.value.closed = true;
+                    self.cached_bytes -|= kv.value.totalCachedBytes();
+                    kv.value.cond.broadcast(self.io);
+                    batch_entries[entry_n] = kv.value;
+                    entry_n += 1;
+                }
             }
+            self.lock.unlock(self.io);
+
+            for (batch_entries[0..entry_n]) |e| e.release();
+            if (key_n < keys.len) break;
         }
-        self.lock.unlock(self.io);
     }
 
     pub fn deinit(self: *PageStore) void {
@@ -936,22 +945,27 @@ pub const PageStore = struct {
     }
 
     fn sweepExpiredLocked(self: *PageStore, now: i96, out: *std.ArrayList(*PageEntry)) void {
-        var expired_keys: std.ArrayList([32]u8) = .empty;
-        defer expired_keys.deinit(self.allocator);
-        var it = self.entries.iterator();
-        while (it.next()) |kv| {
-            const e = kv.value_ptr.*;
-            if (!e.in_flight and (e.closed or now >= e.expires_at)) {
-                expired_keys.append(self.allocator, kv.key_ptr.*) catch {};
+        while (true) {
+            var expired_keys: [32][32]u8 = undefined;
+            var n: usize = 0;
+            var it = self.entries.iterator();
+            while (it.next()) |kv| {
+                const e = kv.value_ptr.*;
+                if (!e.in_flight and (e.closed or now >= e.expires_at)) {
+                    expired_keys[n] = kv.key_ptr.*;
+                    n += 1;
+                    if (n == expired_keys.len) break;
+                }
             }
-        }
-        for (expired_keys.items) |ek| {
-            if (self.entries.fetchRemove(ek)) |kv| {
-                kv.value.closed = true;
-                self.cached_bytes -|= kv.value.totalCachedBytes();
-                kv.value.cond.broadcast(self.io);
-                out.append(self.allocator, kv.value) catch kv.value.release();
+            for (expired_keys[0..n]) |ek| {
+                if (self.entries.fetchRemove(ek)) |kv| {
+                    kv.value.closed = true;
+                    self.cached_bytes -|= kv.value.totalCachedBytes();
+                    kv.value.cond.broadcast(self.io);
+                    out.append(self.allocator, kv.value) catch kv.value.release();
+                }
             }
+            if (n < expired_keys.len) break;
         }
     }
 

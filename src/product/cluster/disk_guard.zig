@@ -238,7 +238,9 @@ fn statEntryNoFollow(dir: std.Io.Dir, name: []const u8) ?EntryStat {
 /// Recursively sum physical on-disk file sizes under `dir` (bounded depth,
 /// `AT_SYMLINK_NOFOLLOW`, deduplicating `(st_dev, st_ino)` when `st_nlink > 1`,
 /// and tolerating concurrent WAL segment unlinks and `.tmp` renames).
-pub fn computeDirBytes(io: std.Io, dir: std.Io.Dir) u64 {
+/// Fails closed (returns error) on root `openDir`, iterator I/O, or non-ephemeral
+/// subdirectory open errors so `DiskGuard` never mistakes a scan error for `0` bytes.
+pub fn computeDirBytes(io: std.Io, dir: std.Io.Dir) !u64 {
     const alloc = std.heap.page_allocator;
     var seen_hardlinks: std.AutoHashMapUnmanaged(FileId, void) = .empty;
     defer seen_hardlinks.deinit(alloc);
@@ -266,14 +268,14 @@ fn computeDirBytesDepth(
     depth: u8,
     alloc: std.mem.Allocator,
     seen_hardlinks: *std.AutoHashMapUnmanaged(FileId, void),
-) u64 {
+) !u64 {
     if (depth >= max_dir_walk_depth) return 0;
-    var iter_dir = dir.openDir(io, ".", .{ .iterate = true }) catch return 0;
+    var iter_dir = try dir.openDir(io, ".", .{ .iterate = true });
     defer iter_dir.close(io);
 
     var total: u64 = 0;
     var it = iter_dir.iterate();
-    while (it.next(io) catch null) |entry| {
+    while (try it.next(io)) |entry| {
         switch (entry.kind) {
             .file => {
                 if (statEntryNoFollow(dir, entry.name)) |st| {
@@ -286,8 +288,11 @@ fn computeDirBytesDepth(
                 if (dir.openDir(io, entry.name, .{ .iterate = true })) |sub_val| {
                     var sub = sub_val;
                     defer sub.close(io);
-                    total +|= computeDirBytesDepth(io, sub, depth + 1, alloc, seen_hardlinks);
-                } else |_| {}
+                    total +|= try computeDirBytesDepth(io, sub, depth + 1, alloc, seen_hardlinks);
+                } else |err| switch (err) {
+                    error.FileNotFound, error.NotDir => {},
+                    else => return err,
+                }
             },
             .unknown => {
                 // Filesystems returning `DT_UNKNOWN` (e.g. XFS/overlayfs on Linux)
@@ -300,8 +305,11 @@ fn computeDirBytesDepth(
                             if (dir.openDir(io, entry.name, .{ .iterate = true })) |sub_val| {
                                 var sub = sub_val;
                                 defer sub.close(io);
-                                total +|= computeDirBytesDepth(io, sub, depth + 1, alloc, seen_hardlinks);
-                            } else |_| {}
+                                total +|= try computeDirBytesDepth(io, sub, depth + 1, alloc, seen_hardlinks);
+                            } else |err| switch (err) {
+                                error.FileNotFound, error.NotDir => {},
+                                else => return err,
+                            }
                         },
                         .other => {},
                     }
@@ -506,10 +514,20 @@ pub const DiskGuard = struct {
         // concurrent `tripEnospc()` can NEVER clear the new latch (`ZS-302`).
         const trips_before = self.enospc_trips.load(.acquire);
         _ = self.dir_scan_count.fetchAdd(1, .monotonic);
-        const used = computeDirBytes(self.io, self.dir);
-        const fs = queryFsStats(self.dir) catch FsStats{
-            .avail_bytes = self.fs_avail_atomic.load(.monotonic),
-            .total_bytes = self.fs_total_atomic.load(.monotonic),
+        var scan_failed = false;
+        const used = computeDirBytes(self.io, self.dir) catch |err| blk_u: {
+            scan_failed = true;
+            std.log.warn("DiskGuard directory scan failed (failing closed): {s}", .{@errorName(err)});
+            break :blk_u self.used_bytes_atomic.load(.acquire);
+        };
+        var fs_failed = false;
+        const fs = queryFsStats(self.dir) catch |err| blk_fs: {
+            fs_failed = true;
+            std.log.warn("DiskGuard fstatvfs failed (failing closed): {s}", .{@errorName(err)});
+            break :blk_fs FsStats{
+                .avail_bytes = self.fs_avail_atomic.load(.monotonic),
+                .total_bytes = self.fs_total_atomic.load(.monotonic),
+            };
         };
         const reachable = used +| fs.avail_bytes;
         const eff_limit: u64 = if (self.config.limit_bytes != 0)
@@ -517,13 +535,16 @@ pub const DiskGuard = struct {
         else
             reachable;
 
-        self.used_bytes_atomic.store(used, .release);
+        if (!scan_failed) self.used_bytes_atomic.store(used, .release);
         self.effective_limit_atomic.store(eff_limit, .release);
-        self.fs_avail_atomic.store(fs.avail_bytes, .release);
-        self.fs_total_atomic.store(fs.total_bytes, .release);
+        if (!fs_failed) {
+            self.fs_avail_atomic.store(fs.avail_bytes, .release);
+            self.fs_total_atomic.store(fs.total_bytes, .release);
+        }
 
         const evaluated = evaluate(self.config, used, fs);
-        if (evaluated != .flood_stage and trips_before != 0 and self.enospc_trips.load(.acquire) == trips_before) {
+        const allow_downgrade = !scan_failed and !fs_failed;
+        if (allow_downgrade and evaluated != .flood_stage and trips_before != 0 and self.enospc_trips.load(.acquire) == trips_before) {
             const allow_clear = if (!is_periodic_bg) true else blk_hold: {
                 const now_ns: i64 = @intCast(@min(@max(std.Io.Clock.awake.now(self.io).nanoseconds, 0), std.math.maxInt(i64)));
                 const tripped_at = self.last_enospc_ns.load(.acquire);
@@ -534,7 +555,11 @@ pub const DiskGuard = struct {
             }
         }
         const still_latched = (self.latched_trip_seq.load(.acquire) != 0) or (self.enospc_trips.load(.acquire) != trips_before);
+        const cur_stage: Stage = @enumFromInt(self.stage_atomic.load(.acquire));
         var effective_stage: Stage = if (still_latched) .flood_stage else evaluated;
+        if (!allow_downgrade and @intFromEnum(effective_stage) < @intFromEnum(cur_stage)) {
+            effective_stage = cur_stage;
+        }
         const prev_raw = self.stage_atomic.swap(@intFromEnum(effective_stage), .acq_rel);
         if (self.latched_trip_seq.load(.acquire) != 0) {
             self.stage_atomic.store(@intFromEnum(Stage.flood_stage), .release);
@@ -643,7 +668,7 @@ test "DiskGuard measures real tmpDir growth, deduplicates hardlinks 1x, runs bac
         } else if (comptime builtin.os.tag == .linux) {
             try std.testing.expectEqual(@as(usize, 0), std.os.linux.linkat(restart_dir.handle, "seg-0001.bin", seg_dir.handle, "seg-0001.bin", 0));
         }
-        try std.testing.expectEqual(@as(u64, 40 * 1024), computeDirBytes(io, tmp.dir));
+        try std.testing.expectEqual(@as(u64, 40 * 1024), try computeDirBytes(io, tmp.dir));
         try std.testing.expectEqual(Stage.ok, guard.refresh());
         try tmp.dir.deleteTree(io, "shards");
         try std.testing.expectEqual(Stage.ok, guard.refresh());

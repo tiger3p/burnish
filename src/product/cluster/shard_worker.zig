@@ -268,6 +268,10 @@ pub const ShardWorker = struct {
     hnsw_parts_atomic: std.atomic.Value(usize) = .init(0),
     needs_online_compact_atomic: std.atomic.Value(bool) = .init(false),
     compacting_atomic: std.atomic.Value(bool) = .init(false),
+    /// Exponential backoff deadline (monotonic ns) and consecutive failure counter for
+    /// failed online tier compaction so persistent I/O or ENOSPC errors never tight-loop (`ZS-484`).
+    compact_backoff_until_ns: std.atomic.Value(i64) = .init(0),
+    compact_consecutive_failures: std.atomic.Value(u32) = .init(0),
     /// Monotonic awake timestamp (ns) of the most recent committed write batch (`ZS-451`).
     /// Used to trigger idle 1-graph dense-vector unification only after sustained quiescence.
     last_write_ns: std.atomic.Value(i64) = .init(0),
@@ -545,7 +549,7 @@ pub const ShardWorker = struct {
         try self.engine.bodies.flushToPageCache();
         try self.engine.bodies.setCipher(snap.view());
         if (self.engine.bodies.active_offset > 0) {
-            self.engine.bodies.rollEmptyPartForGc() catch {};
+            try self.engine.bodies.rollEmptyPartForGc();
         }
     }
 
@@ -3463,15 +3467,29 @@ pub const ShardWorker = struct {
     pub fn needsOnlineCompaction(self: *const ShardWorker) bool {
         if (self.stopping.load(.acquire) or self.unmounted.load(.acquire)) return false;
         if (self.bulk.defer_atomic.load(.acquire) or self.compacting_atomic.load(.acquire)) return false;
+        const backoff_until = self.compact_backoff_until_ns.load(.acquire);
+        if (backoff_until != 0) {
+            const now_ns: i64 = @intCast(@min(std.Io.Clock.awake.now(self.io).nanoseconds, @as(i96, std.math.maxInt(i64))));
+            if (now_ns < backoff_until) return false;
+        }
         if (self.needs_online_compact_atomic.load(.acquire)) return true;
         return self.isDenseVectorIdleUnify();
+    }
+
+    /// Record a failed online compaction attempt with bounded exponential backoff (1s .. 60s).
+    pub fn recordOnlineCompactionFailure(self: *ShardWorker) void {
+        const fails = self.compact_consecutive_failures.fetchAdd(1, .acq_rel) +| 1;
+        const shift: u6 = @intCast(@min(fails -| 1, 6));
+        const backoff_ns: i64 = @min(@as(i64, std.time.ns_per_s) << shift, 60 * std.time.ns_per_s);
+        const now_ns: i64 = @intCast(@min(std.Io.Clock.awake.now(self.io).nanoseconds, @as(i96, std.math.maxInt(i64))));
+        self.compact_backoff_until_ns.store(now_ns +| backoff_ns, .release);
     }
 
     /// Lightweight online tier compaction decoupled from full WAL/restart checkpointing (`ZS-447`).
     /// Runs `Plan.createTierCompactWithPolicy` + `plan.write` completely outside `self.lock`, then
     /// rebases onto the live `self.indexer.current` via `Output.rebase` even when steady
     /// concurrent single-doc PUTs landed during Phase B.
-    pub fn compactPartsOnline(self: *ShardWorker) void {
+    pub fn compactPartsOnline(self: *ShardWorker) !void {
         self.ckpt_lock.lockUncancelable(self.io);
         defer self.ckpt_lock.unlock(self.io);
         if (self.stopping.load(.acquire) or self.unmounted.load(.acquire)) return;
@@ -3486,25 +3504,29 @@ pub const ShardWorker = struct {
             if (self.stopping.load(.acquire) or self.unmounted.load(.acquire) or self.indexer.defer_csr_prewarm) return;
             allow_unify = self.isDenseVectorIdleUnify();
             if (!self.indexer.current.native().needsCompactionForSchema(self.schema, allow_unify)) return;
-            snap_gen_opt = self.indexer.current.retain() catch return;
+            snap_gen_opt = try self.indexer.current.retain();
             snap_schema = self.schema;
         }
 
         const storage_search = @import("../storage/search.zig");
-        const io_buf = self.allocator.alloc(u8, 256 * 1024) catch return;
+        const io_buf = try self.allocator.alloc(u8, 256 * 1024);
         defer self.allocator.free(io_buf);
 
-        const input = storage_search.Input.capture(self.env, snap_gen_opt.?) catch return;
+        const input = try storage_search.Input.capture(self.env, snap_gen_opt.?);
         defer input.release();
-        var plan = storage_search.Plan.createTierCompactWithPolicy(self.env, input, allow_unify) catch return;
+        var plan = try storage_search.Plan.createTierCompactWithPolicy(self.env, input, allow_unify);
         defer plan.deinit();
-        if (plan.native.items.len == 0) return;
+        if (plan.native.items.len == 0) {
+            self.compact_consecutive_failures.store(0, .release);
+            self.compact_backoff_until_ns.store(0, .release);
+            return;
+        }
 
         var nonce: [16]u8 = undefined;
-        self.io.randomSecure(&nonce) catch return;
+        try self.io.randomSecure(&nonce);
         var name_buf: [64]u8 = undefined;
-        const cname = std.fmt.bufPrint(&name_buf, "search-online-{s}", .{std.fmt.bytesToHex(nonce, .lower)}) catch return;
-        const output = plan.write(self.dir, cname, self.indexer.account, io_buf) catch return;
+        const cname = std.fmt.bufPrint(&name_buf, "search-online-{s}", .{std.fmt.bytesToHex(nonce, .lower)}) catch unreachable;
+        const output = try plan.write(self.dir, cname, self.indexer.account, io_buf);
         defer output.destroy();
 
         if (snap_gen_opt) |sg| {
@@ -3515,15 +3537,17 @@ pub const ShardWorker = struct {
         self.lock.lockUncancelable(self.io);
         defer self.lock.unlock(self.io);
         if (self.stopping.load(.acquire) or self.unmounted.load(.acquire) or self.schema != snap_schema) return;
-        const can_re = output.canRebase(self.indexer.current) catch false;
+        const can_re = try output.canRebase(self.indexer.current);
         if (!can_re) return;
-        const rebased = output.rebase(self.indexer.current) catch return;
+        const rebased = try output.rebase(self.indexer.current);
         defer rebased.release();
         rebased.adoptCsrFrom(self.indexer.current);
-        self.indexer.adoptRestored(&self.engine, rebased, self.engine.closed_ts) catch return;
+        try self.indexer.adoptRestored(&self.engine, rebased, self.engine.closed_ts);
         self.pruneRetiredSnapshotsLocked(std.Io.Clock.awake.now(self.io).nanoseconds);
         self.indexer.releaseUnits();
         self.syncMetricAtomicsLocked();
+        self.compact_consecutive_failures.store(0, .release);
+        self.compact_backoff_until_ns.store(0, .release);
     }
 
     fn compactGenerationOutsideLock(

@@ -830,7 +830,7 @@ pub const PeerRpc = struct {
         // and freeing `self.pending` / `SSL_CTX` / `self`!
         self.lock.lockUncancelable(self.io);
         while (self.active_rpcs.load(.acquire) != 0 or self.active_calls.load(.acquire) != 0) {
-            self.rpc_done_cond.wait(self.io, &self.lock) catch {};
+            self.rpc_done_cond.waitUncancelable(self.io, &self.lock);
         }
         self.lock.unlock(self.io);
 

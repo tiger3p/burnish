@@ -176,7 +176,7 @@ pub fn finishRestoreExecution(
     kinds: []const []const u8,
     rec: *meta_state.RestoreTaskRecord,
     msg_buf: *[128]u8,
-) void {
+) !void {
     var cutover_started = false;
     if (executeOnlineRestore(self, a, repo, manifest, restore_id, kinds, rec, &cutover_started)) |_| {
         self.obs.recordLifecycle(.{
@@ -202,6 +202,7 @@ pub fn finishRestoreExecution(
             break :blk_st .{ .cutover_committed = false, .terminal = false };
         };
 
+        var terminal_commit_err: ?anyerror = null;
         if (rec.cutover_committed or committed_state.cutover_committed) {
             // Topology cutover already committed to MetaState: NEVER downgrade to `.failed`.
             // Roll forward so all live placements unpause/unfreeze and callers observe `.completed`.
@@ -211,7 +212,11 @@ pub fn finishRestoreExecution(
                 rec.phase = @intFromEnum(wire.backup.RestorePhase.completed);
                 rec.completed = nextMetaCompletionIndex(self, rec.started);
                 rec.message = "ok";
-                commitRestoreTask(self, rec.*) catch {};
+                cluster_backup.commitTerminalRestoreTask(self, rec.*) catch |cerr| {
+                    std.log.warn("ClusterNode restore roll-forward completed commit failed: {s}", .{@errorName(cerr)});
+                    self.install.meta_reconcile_needed.store(true, .release);
+                    terminal_commit_err = cerr;
+                };
             }
             cluster_control.unfreezeAllLiveShardsIfIdle(self);
             cluster_rebalance.broadcastMetaSync(self);
@@ -224,7 +229,11 @@ pub fn finishRestoreExecution(
             rec.phase = @intFromEnum(wire.backup.RestorePhase.failed);
             rec.completed = nextMetaCompletionIndex(self, rec.started);
             rec.message = msg;
-            commitRestoreTask(self, rec.*) catch {};
+            cluster_backup.commitTerminalRestoreTask(self, rec.*) catch |cerr| {
+                std.log.warn("ClusterNode restore terminal failed commit failed: {s}", .{@errorName(cerr)});
+                self.install.meta_reconcile_needed.store(true, .release);
+                terminal_commit_err = cerr;
+            };
         }
 
         // Align `rec.*` with authoritative terminal `MetaState` so synchronous
@@ -260,6 +269,7 @@ pub fn finishRestoreExecution(
                 .outcome = rec.message,
             });
         }
+        if (terminal_commit_err) |cerr| return cerr;
     }
 }
 
@@ -522,30 +532,49 @@ pub fn unpauseAllLivePlacementsBestEffort(self: *ClusterNode) void {
     }
 }
 
-/// Returns `true` iff a Raft majority quorum of `voters` (or all live voters) is ALREADY
-/// durably frozen or restore-paused, meaning no client write can commit a Raft quorum after
-/// `setShardFreezeOnVoters(..., true)` and Recovery Restore #2 should proceed straight to
-/// `BKWM` without deadlocking on `commitDurableFreezeBarrier` (`ZS-318`).
-fn isShardAlreadyDurablyFrozenAcrossLiveVoters(self: *ClusterNode, a: A, shard_id: u64, voters: []const t.NodeId, live_nodes: []const t.NodeId) bool {
+/// Returns `true` iff a Raft majority quorum of `voters` (or all live voters when none
+/// failed the probe) is ALREADY durably frozen or restore-paused, meaning no client write
+/// can commit a Raft quorum after `setShardFreezeOnVoters(..., true)` and Recovery Restore #2
+/// should proceed straight to `BKWM` without deadlocking on `commitDurableFreezeBarrier` (`ZS-318`).
+/// Fails closed (`error.ShardUnavailable`) if neither a frozen quorum nor an unfrozen quorum
+/// affirmatively responds (`ZS-480`).
+fn isShardAlreadyDurablyFrozenAcrossLiveVoters(self: *ClusterNode, a: A, shard_id: u64, voters: []const t.NodeId, live_nodes: []const t.NodeId) !bool {
+    if (voters.len == 0) return false;
     var live_voter_count: usize = 0;
     var frozen_count: usize = 0;
+    var unfrozen_count: usize = 0;
+    var unreachable_count: usize = 0;
+    var qw = codec.Writer{ .allocator = a };
+    defer qw.deinit();
+    try qw.bytes.appendSlice(a, "BKFZ");
+    try qw.int(u64, shard_id);
+
     for (voters) |vid| {
         if (!t.has(live_nodes, vid)) continue;
         live_voter_count += 1;
-        var qw = codec.Writer{ .allocator = a };
-        defer qw.deinit();
-        qw.bytes.appendSlice(a, "BKFZ") catch continue;
-        qw.int(u64, shard_id) catch continue;
-        const rep = callSpecificNodeBackupRpc(self, a, vid, qw.bytes.items, 3 * std.time.ns_per_s) catch continue;
+        const rep = callSpecificNodeBackupRpc(self, a, vid, qw.bytes.items, 3 * std.time.ns_per_s) catch {
+            unreachable_count += 1;
+            continue;
+        };
         defer a.free(rep);
-        if (rep.len == 1 and rep[0] == 1) frozen_count += 1;
+        if (rep.len == 1 and rep[0] == 1) {
+            frozen_count += 1;
+        } else if (rep.len == 1 and rep[0] == 0) {
+            unfrozen_count += 1;
+        } else {
+            unreachable_count += 1;
+        }
     }
-    if (voters.len > 0 and frozen_count * 2 > voters.len) return true;
-    return live_voter_count > 0 and frozen_count == live_voter_count;
+    if (frozen_count * 2 > voters.len) return true;
+    if (live_voter_count > 0 and unreachable_count == 0 and frozen_count == live_voter_count) return true;
+    if (unfrozen_count * 2 > voters.len) return false;
+    if (live_voter_count > 0 and unreachable_count == 0 and unfrozen_count > 0) return false;
+    return error.ShardUnavailable;
 }
 
 fn unfreezeTargetPlacementsBestEffort(self: *ClusterNode, old_targets: []const OldPlacement, freeze_epoch: u64) void {
     const unfreeze_epoch = @max(self.raft_host.clock.now() catch (freeze_epoch + 1), freeze_epoch + 1);
+    var any_unfreeze_failed = false;
     for (old_targets) |op| {
         if (op.preexisting_frozen or !op.froze_in_this_restore) continue;
         var uw = codec.Writer{ .allocator = self.allocator };
@@ -556,13 +585,36 @@ fn unfreezeTargetPlacementsBestEffort(self: *ClusterNode, old_targets: []const O
                     for (op.voters) |vid| {
                         if (callSpecificNodeBackupRpc(self, self.allocator, vid, uw.bytes.items, 3 * std.time.ns_per_s)) |rep| {
                             self.allocator.free(rep);
-                        } else |_| {}
+                        } else |err| {
+                            std.log.warn("ClusterNode restore rollback BKUP shard={d} node={d} failed: {s}", .{ op.shard_id, vid, @errorName(err) });
+                            any_unfreeze_failed = true;
+                        }
                     }
-                } else |_| {}
-            } else |_| {}
-        } else |_| {}
-        _ = cluster_rebalance.commitDurableFreezeBarrier(self, op.shard_id, false, unfreeze_epoch, 5 * std.time.ns_per_s) catch {};
-        cluster_rebalance.setShardFreezeOnVoters(self, op.shard_id, op.voters, false) catch {};
+                } else |_| {
+                    any_unfreeze_failed = true;
+                }
+            } else |_| {
+                any_unfreeze_failed = true;
+            }
+        } else |_| {
+            any_unfreeze_failed = true;
+        }
+        // Wait briefly for the unpaused group to elect a leader before committing durable unfreeze (`ZS-480`).
+        _ = cluster_rebalance.awaitShardLeader(self, op.shard_id, op.voters, 3 * std.time.ns_per_s) catch |err| {
+            std.log.warn("ClusterNode restore rollback awaitShardLeader shard={d} failed: {s}", .{ op.shard_id, @errorName(err) });
+            any_unfreeze_failed = true;
+        };
+        _ = cluster_rebalance.commitDurableFreezeBarrier(self, op.shard_id, false, unfreeze_epoch, 5 * std.time.ns_per_s) catch |err| {
+            std.log.warn("ClusterNode restore rollback durable unfreeze shard={d} failed: {s}", .{ op.shard_id, @errorName(err) });
+            any_unfreeze_failed = true;
+        };
+        cluster_rebalance.setShardFreezeOnVoters(self, op.shard_id, op.voters, false) catch |err| {
+            std.log.warn("ClusterNode restore rollback volatile unfreeze shard={d} failed: {s}", .{ op.shard_id, @errorName(err) });
+            any_unfreeze_failed = true;
+        };
+    }
+    if (any_unfreeze_failed) {
+        self.install.meta_reconcile_needed.store(true, .release);
     }
 }
 
@@ -1222,7 +1274,7 @@ pub fn executeOnlineRestore(
         old_target_sids[idx] = op.shard_id;
         // Probe durable freeze / restore-pause state BEFORE touching volatile `topology_fenced`
         // so pre-cutover aborts NEVER lift a durable fence left by a prior failed cutover (`ZS-318`).
-        const already_frozen = isShardAlreadyDurablyFrozenAcrossLiveVoters(self, a, op.shard_id, op.voters, live_nodes);
+        const already_frozen = try isShardAlreadyDurablyFrozenAcrossLiveVoters(self, a, op.shard_id, op.voters, live_nodes);
         op.preexisting_frozen = already_frozen;
         var live_op_voters: std.ArrayList(t.NodeId) = .empty;
         defer live_op_voters.deinit(a);

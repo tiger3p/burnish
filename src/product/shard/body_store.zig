@@ -1305,7 +1305,8 @@ fn scanAndTruncateTornTailBlocks(
             break;
         }
         var hdr: [block_header_bytes]u8 = undefined;
-        if ((f.readPositionalAll(io, &hdr, blk_off) catch 0) != block_header_bytes) {
+        const hdr_read = try f.readPositionalAll(io, &hdr, blk_off);
+        if (hdr_read != block_header_bytes) {
             if (must_be_valid) return error.CorruptBodyBlock;
             break;
         }
@@ -1379,7 +1380,8 @@ fn scanAndTruncateTornTailBlocks(
                 std.crypto.secureZero(u8, pbuf);
                 a.free(pbuf);
             }
-            if ((f.readPositionalAll(io, pbuf, last_blk_off + block_header_bytes) catch 0) != payload_len) {
+            const payload_read = try f.readPositionalAll(io, pbuf, last_blk_off + block_header_bytes);
+            if (payload_read != payload_len) {
                 last_ok = false;
             } else {
                 if (cipher) |ring| {
@@ -1399,8 +1401,9 @@ fn scanAndTruncateTornTailBlocks(
                         }
                         if (zstd.decompress(a, pbuf, rbuf)) |_| {
                             if (Crc32.hash(rbuf) != expected_crc) last_ok = false;
-                        } else |_| {
-                            last_ok = false;
+                        } else |derr| switch (derr) {
+                            error.OutOfMemory => return error.OutOfMemory,
+                            else => last_ok = false,
                         }
                     } else |_| {
                         return error.OutOfMemory;

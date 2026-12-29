@@ -767,7 +767,7 @@ fn handleMutate(self: *ClusterNode, out_env: *envs.Environment, call: *const nat
         }
         const rev_ts = self.rev.last_commit_ts.load(.acquire);
         if (rev_ts > final_ts) final_ts = rev_ts;
-        _ = self.raft_host.clock.observe(final_ts) catch {};
+        _ = try self.raft_host.clock.observeCommitted(final_ts);
     }
     const rejection: wire.types.Rejection = switch (oc.tag) {
         .applied => .missing,
@@ -1416,7 +1416,7 @@ fn supportsKeysetPagination(self: *ClusterNode, req: wire.types.Search) bool {
                 .point, .i64_point, .u64_point, .json => return false,
                 .auto => {
                     for (kinds) |k| {
-                        const sch = self.retainSchema(k) catch continue;
+                        const sch = self.retainSchema(k) catch return false;
                         defer sch.release();
                         const ns = sch.native.borrow();
                         const fid = ns.fieldByName(f.name) orelse continue;

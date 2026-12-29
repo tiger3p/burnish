@@ -258,7 +258,7 @@ fn triggerClosedAdvance(self: *ClusterNode, w: anytype, shard_id: u64, read_ts: 
         return;
     }
     self.leader_lock.lockUncancelable(self.io);
-    const leader_id = self.shard_leaders.get(shard_id) orelse 0;
+    const leader_id = self.getShardLeaderHintLocked(shard_id) orelse 0;
     self.leader_lock.unlock(self.io);
     if (leader_id != 0 and leader_id != self.node_id) {
         self.rpc.sendReadFence(leader_id, shard_id, read_ts);
@@ -291,9 +291,7 @@ fn isDeterministicQueryError(err: anyerror) bool {
 
 fn evictLeaderHintIfMatches(self: *ClusterNode, shard_id: u64, target: t.NodeId) void {
     self.leader_lock.lockUncancelable(self.io);
-    if (self.shard_leaders.get(shard_id)) |cur_h| {
-        if (cur_h == target) _ = self.shard_leaders.remove(shard_id);
-    }
+    self.clearShardLeaderHintIfLocked(shard_id, target);
     self.leader_lock.unlock(self.io);
 }
 
@@ -406,7 +404,7 @@ fn callRemoteShardQueriesParallel(
         self.leader_lock.lockUncancelable(self.io);
         defer self.leader_lock.unlock(self.io);
         for (shard_ids, slots) |sid, *s| {
-            if (self.shard_leaders.get(sid)) |h| {
+            if (self.getShardLeaderHintLocked(sid)) |h| {
                 if (h != 0 and h != self.node_id) s.target = h;
             }
             var found = false;

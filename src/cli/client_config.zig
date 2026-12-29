@@ -208,8 +208,8 @@ pub const ConnectedClient = struct {
 
         errdefer {
             client.close();
-            client.join() catch {};
-            client.destroy() catch {};
+            client.join() catch |err| std.log.err("burnish client join failed on connect errdefer: {s}", .{@errorName(err)});
+            client.destroy() catch |err| std.log.err("burnish client destroy failed on connect errdefer: {s}", .{@errorName(err)});
         }
         const now_before_wait = Io.Clock.awake.now(io).nanoseconds;
         if (now_before_wait >= overall_deadline_ns) return error.DeadlineExceeded;
@@ -259,8 +259,8 @@ pub const ConnectedClient = struct {
 
     pub fn close(self: *ConnectedClient) void {
         self.client.close();
-        self.client.join() catch {};
-        self.client.destroy() catch {};
+        self.client.join() catch |err| std.log.err("burnish client join failed on close: {s}", .{@errorName(err)});
+        self.client.destroy() catch |err| std.log.err("burnish client destroy failed on close (resource leak): {s}", .{@errorName(err)});
         freeOwnedEndpoints(self.allocator, self.endpoints);
     }
 };

@@ -113,7 +113,10 @@ pub const ResultRing = struct {
             items;
         if (self.buf.len == 0) {
             const init_cap = @min(max_retained_outcomes, @max(@as(usize, 64), tail_items.len));
-            self.buf = a.alloc(StoredOutcome, init_cap) catch return;
+            self.buf = a.alloc(StoredOutcome, init_cap) catch {
+                std.log.warn("ClusterNode ingest ResultRing initial allocation OOM (outcomes truncated)", .{});
+                return;
+            };
             self.head = 0;
             self.len = 0;
         } else if (self.buf.len < max_retained_outcomes and self.len + tail_items.len > self.buf.len) {
@@ -125,7 +128,9 @@ pub const ResultRing = struct {
                 a.free(self.buf);
                 self.buf = next_buf;
                 self.head = 0;
-            } else |_| {}
+            } else |_| {
+                std.log.warn("ClusterNode ingest ResultRing growth OOM (retaining existing {d}-slot window)", .{self.buf.len});
+            }
         }
         for (tail_items) |it| {
             if (self.len < self.buf.len) {
@@ -466,7 +471,9 @@ pub fn failOpenIngestSessionsForKind(self: *ClusterNode, kind: []const u8) void 
             next_seq +|= 1;
             changed = true;
             failed_snaps.append(self.allocator, st.*) catch {
-                st.meta_replicating = false;
+                // Keep `meta_replicating = true` so `pruneLocalTerminalSessionsLocked`
+                // never evicts this unreplicated `.failed` session before retry (`ZS-484`).
+                std.log.warn("ClusterNode failOpenIngestSessionsForKind OOM collecting failed session (retained locally)", .{});
             };
         }
     }
@@ -476,46 +483,24 @@ pub fn failOpenIngestSessionsForKind(self: *ClusterNode, kind: []const u8) void 
     self.ingest_lock.unlock(self.io);
 
     if (failed_snaps.items.len == 0) {
-        if (changed) {
-            self.ingest_lock.lockUncancelable(self.io);
-            pruneLocalTerminalSessionsLocked(self, null);
-            self.ingest_lock.unlock(self.io);
-        }
         return;
     }
 
     // Replicate `.aborted` to `Meta-Raft` asynchronously on `cpu_exec` so callers on
-    // `ShardApplyWorker` never block on `submitToMetaLeader`, while preventing `.failed`
-    // sessions from leaking forever as `.open` in `MetaState` or resurrecting after
-    // local pruning / restart (`ZS-359`).
+    // `ShardApplyWorker` never block on `submitToMetaLeader`, while keeping `meta_replicating = true`
+    // if dispatch fails so unreplicated `.failed` sessions are never prematurely pruned (`ZS-359`, `ZS-484`).
     if (!self.tasks.tryBeginAsyncJob(self.io, &self.stopping)) {
-        self.ingest_lock.lockUncancelable(self.io);
-        for (failed_snaps.items) |snap| {
-            if (self.ingest_sessions.getPtr(snap.id)) |p| p.meta_replicating = false;
-        }
-        pruneLocalTerminalSessionsLocked(self, null);
-        self.ingest_lock.unlock(self.io);
         return;
     }
     const owned_snaps = failed_snaps.toOwnedSlice(self.allocator) catch {
         self.tasks.endAsyncJob(self.io);
-        self.ingest_lock.lockUncancelable(self.io);
-        for (failed_snaps.items) |snap| {
-            if (self.ingest_sessions.getPtr(snap.id)) |p| p.meta_replicating = false;
-        }
-        pruneLocalTerminalSessionsLocked(self, null);
-        self.ingest_lock.unlock(self.io);
+        std.log.warn("ClusterNode failOpenIngestSessionsForKind OOM cloning snaps (retained locally)", .{});
         return;
     };
     const job = self.allocator.create(ReplicateFailedIngestsJob) catch {
         self.tasks.endAsyncJob(self.io);
-        self.ingest_lock.lockUncancelable(self.io);
-        for (owned_snaps) |snap| {
-            if (self.ingest_sessions.getPtr(snap.id)) |p| p.meta_replicating = false;
-        }
-        pruneLocalTerminalSessionsLocked(self, null);
-        self.ingest_lock.unlock(self.io);
         self.allocator.free(owned_snaps);
+        std.log.warn("ClusterNode failOpenIngestSessionsForKind OOM allocating job (retained locally)", .{});
         return;
     };
     job.* = .{
@@ -524,16 +509,11 @@ pub fn failOpenIngestSessionsForKind(self: *ClusterNode, kind: []const u8) void 
         .work_node = .{ .context = job, .run = ReplicateFailedIngestsJob.runWorker },
     };
     var wn: ?*run.Node = &job.work_node;
-    self.cpu_exec.submit(&wn, .data) catch {
+    self.cpu_exec.submit(&wn, .data) catch |err| {
         self.allocator.destroy(job);
         self.tasks.endAsyncJob(self.io);
-        self.ingest_lock.lockUncancelable(self.io);
-        for (owned_snaps) |snap| {
-            if (self.ingest_sessions.getPtr(snap.id)) |p| p.meta_replicating = false;
-        }
-        pruneLocalTerminalSessionsLocked(self, null);
-        self.ingest_lock.unlock(self.io);
         self.allocator.free(owned_snaps);
+        std.log.warn("ClusterNode failOpenIngestSessionsForKind job submit failed (retained locally): {s}", .{@errorName(err)});
     };
 }
 
@@ -553,13 +533,13 @@ pub fn drainLocalIngestPipeline(self: *ClusterNode) !void {
     try self.checkAllShardsHealthy();
 }
 
-fn replicateIngestMeta(self: *ClusterNode, st: IngestSessionState) void {
+fn replicateIngestMeta(self: *ClusterNode, st: IngestSessionState) !void {
     const mphase: meta_state.IngestPhase = switch (st.phase) {
         .open => .open,
         .sealed => .committed,
         .cancelled, .failed => .aborted,
     };
-    const cmd = meta_state.encodeCommand(self.allocator, .{
+    const cmd = try meta_state.encodeCommand(self.allocator, .{
         .ingest_session = .{
             .id = st.id,
             .epoch = st.epoch,
@@ -572,17 +552,30 @@ fn replicateIngestMeta(self: *ClusterNode, st: IngestSessionState) void {
             .owner_client_hash = st.owner_client_hash,
             .has_owner = st.has_owner,
         },
-    }) catch return;
+    });
     defer cmd.release();
-    cluster_control.submitToMetaLeader(self, cmd, 5 * std.time.ns_per_s) catch {};
+    try cluster_control.submitToMetaLeader(self, cmd, 5 * std.time.ns_per_s);
 }
 
 /// Replicate a terminal session snapshot (`.sealed`/`.cancelled`/`.failed`) to `Meta-Raft`,
-/// then clear `meta_replicating` and prune old local terminal sessions (`ZS-359`).
-/// Ensures a terminal entry is never evicted locally before `MetaState` receives it.
+/// clearing `meta_replicating` and pruning ONLY after Meta-Raft acknowledges it (`ZS-359`, `ZS-484`).
 fn replicateTerminalAndPrune(self: *ClusterNode, snap: IngestSessionState) void {
+    if (self.stopping.load(.acquire)) return;
+    replicateIngestMeta(self, snap) catch |err| {
+        std.log.warn("ClusterNode async ingest terminal meta replication failed (retaining local session): {s}", .{@errorName(err)});
+        return;
+    };
+    self.ingest_lock.lockUncancelable(self.io);
+    if (self.ingest_sessions.getPtr(snap.id)) |p| {
+        p.meta_replicating = false;
+    }
+    pruneLocalTerminalSessionsLocked(self, snap.id);
+    self.ingest_lock.unlock(self.io);
+}
+
+fn replicateTerminalAndPruneStrict(self: *ClusterNode, snap: IngestSessionState) !void {
     if (!self.stopping.load(.acquire)) {
-        replicateIngestMeta(self, snap);
+        try replicateIngestMeta(self, snap);
     }
     self.ingest_lock.lockUncancelable(self.io);
     if (self.ingest_sessions.getPtr(snap.id)) |p| {
@@ -686,8 +679,21 @@ fn flushLocalShardsBulkBestEffort(self: *ClusterNode) void {
     }
     for (workers.items) |w| {
         w.waitApplyIdle();
-        w.flushPendingBulkAndPrewarm() catch {};
-        self.router.observeClosed(w.shard_id, w.currentClosedTs()) catch {};
+        w.flushPendingBulkAndPrewarm() catch |err| switch (err) {
+            error.TopologyFrozen, error.ShardNotLocal, error.NodeStopped => {},
+            error.NoSpaceLeft => {
+                self.disk_guard.tripEnospc();
+                w.recordApplyFailure(err);
+                std.log.err("ClusterNode cancel_ingest bulk flush shard={d} ENOSPC; fencing shard", .{w.shard_id});
+            },
+            else => {
+                w.recordApplyFailure(err);
+                std.log.err("ClusterNode cancel_ingest bulk flush shard={d} FATAL err={s}; fencing shard", .{ w.shard_id, @errorName(err) });
+            },
+        };
+        self.router.observeClosed(w.shard_id, w.currentClosedTs()) catch |err| {
+            std.log.warn("ClusterNode cancel_ingest observeClosed shard={d} failed: {s}", .{ w.shard_id, @errorName(err) });
+        };
     }
 }
 
@@ -857,16 +863,14 @@ fn commitParallelSealFences(self: *ClusterNode, shard_ids: []const u64) !hlc.Tim
                 if (r.at < r.bytes.len) _ = try r.int(u8);
                 try r.end();
                 if (hit_frozen) return error.TopologyFrozen;
-                _ = self.raft_host.clock.observeCommitted(commit_ts) catch {};
-                self.router.observeClosed(sl.sid, commit_ts) catch {};
+                _ = try self.raft_host.clock.observeCommitted(commit_ts);
+                try self.router.observeClosed(sl.sid, commit_ts);
                 max_ts = @max(max_ts, commit_ts);
                 continue;
             } else |ferr| {
                 if (ferr == error.TopologyFrozen or ferr == error.NoSpaceLeft or ferr == error.ShardFenced) return ferr;
                 self.leader_lock.lockUncancelable(self.io);
-                if (self.shard_leaders.get(sl.sid)) |cur_h| {
-                    if (cur_h == sl.remote_target) _ = self.shard_leaders.remove(sl.sid);
-                }
+                self.clearShardLeaderHintIfLocked(sl.sid, sl.remote_target);
                 self.leader_lock.unlock(self.io);
             }
         }
@@ -878,7 +882,7 @@ fn commitParallelSealFences(self: *ClusterNode, shard_ids: []const u64) !hlc.Tim
             if (oc.tag == .rejected_frozen) return error.TopologyFrozen;
         }
         max_ts = @max(max_ts, fts);
-        self.router.observeClosed(sl.sid, fts) catch {};
+        try self.router.observeClosed(sl.sid, fts);
     }
     return max_ts;
 }
@@ -954,7 +958,7 @@ fn handleBeginIngest(
     };
     if (local_hit) |st_hit| {
         if (st_hit.phase == .open) {
-            replicateIngestMeta(self, st_hit);
+            try replicateIngestMeta(self, st_hit);
         }
         return gw_output.Encoded.ingest(out_env, sessionToProgress(self, st_hit, .accepted), limits);
     }
@@ -1014,7 +1018,7 @@ fn handleBeginIngest(
     };
 
     if (st.phase == .open) {
-        replicateIngestMeta(self, st);
+        try replicateIngestMeta(self, st);
     }
     return gw_output.Encoded.ingest(out_env, sessionToProgress(self, st, .accepted), limits);
 }
@@ -1046,7 +1050,7 @@ fn handleAppendIngest(
         if (ap.page < st_ptr.pages) {
             // Already-applied page retry: idempotent without re-mutating shards.
             const end_ord = ap.first +| ap.mutations.len;
-            duplicate_outcomes = st_ptr.outcomes.copyRange(aa, ap.first, end_ord) catch &.{};
+            duplicate_outcomes = try st_ptr.outcomes.copyRange(aa, ap.first, end_ord);
             duplicate_snap = st_ptr.*;
         } else {
             const max_slots = ingestAppendSlots(self);
@@ -1331,7 +1335,7 @@ fn handleAppendIngest(
             self.leader_lock.lockUncancelable(self.io);
             for (encoded_buckets.items) |*eb| {
                 if (eb.local_pp != null) continue;
-                if (self.shard_leaders.get(eb.sid)) |h| {
+                if (self.getShardLeaderHintLocked(eb.sid)) |h| {
                     if (h != 0 and h != self.node_id) eb.remote_target = h;
                 }
             }
@@ -1500,9 +1504,9 @@ fn handleAppendIngest(
                     const ack_flag = if (r.at < r.bytes.len) (try r.int(u8)) != 0 else false;
                     try r.end();
                     remote_durable_ack = (eb.unconditional_puts and n_out == 0 and ack_flag);
-                    _ = self.raft_host.clock.observeCommitted(commit_ts) catch {};
+                    _ = try self.raft_host.clock.observeCommitted(commit_ts);
                     if (eb.local_worker == null) {
-                        self.router.observeClosed(eb.sid, commit_ts) catch {};
+                        try self.router.observeClosed(eb.sid, commit_ts);
                     }
                     fast_ts = commit_ts;
                 } else |ferr| {
@@ -1517,9 +1521,7 @@ fn handleAppendIngest(
                     }
                     if (ferr == error.NoSpaceLeft or ferr == error.ShardFenced) return ferr;
                     self.leader_lock.lockUncancelable(self.io);
-                    if (self.shard_leaders.get(eb.sid)) |cur_h| {
-                        if (cur_h == eb.remote_target) _ = self.shard_leaders.remove(eb.sid);
-                    }
+                    self.clearShardLeaderHintIfLocked(eb.sid, eb.remote_target);
                     self.leader_lock.unlock(self.io);
                 }
             }
@@ -1844,7 +1846,7 @@ fn handleSealIngest(
         st_ptr.meta_replicating = true;
         const fail_snap = st_ptr.*;
         self.ingest_lock.unlock(self.io);
-        replicateTerminalAndPrune(self, fail_snap);
+        try replicateTerminalAndPruneStrict(self, fail_snap);
         return gw_output.Encoded.ingest(out_env, sessionToProgress(self, fail_snap, .cancelled), limits);
     }
     if (st_ptr.phase == .cancelled) {
@@ -1858,6 +1860,9 @@ fn handleSealIngest(
     if (st_ptr.phase == .sealed) {
         const sealed_snap = st_ptr.*;
         self.ingest_lock.unlock(self.io);
+        if (sealed_snap.meta_replicating) {
+            try replicateTerminalAndPruneStrict(self, sealed_snap);
+        }
         return gw_output.Encoded.ingest(out_env, sessionToProgress(self, sealed_snap, .accepted), limits);
     }
     st_ptr.last_version = @max(st_ptr.last_version, post_seal_ts);
@@ -1868,7 +1873,7 @@ fn handleSealIngest(
     self.ingest_cond.broadcast(self.io);
     self.ingest_lock.unlock(self.io);
 
-    replicateTerminalAndPrune(self, snap);
+    try replicateTerminalAndPruneStrict(self, snap);
     return gw_output.Encoded.ingest(out_env, sessionToProgress(self, snap, .accepted), limits);
 }
 
@@ -1950,7 +1955,7 @@ fn handleCancelIngest(
         }
         var aborted_st = meta_st;
         aborted_st.phase = .cancelled;
-        replicateIngestMeta(self, aborted_st);
+        try replicateIngestMeta(self, aborted_st);
         // Re-read authoritative `MetaState` after replication so if a concurrent `seal`
         // won `.committed` in Meta-Raft first, we preserve `.sealed` immutability.
         if (lookupMetaIngestSession(self, cn.id, true)) |after_ms| {
@@ -1975,6 +1980,9 @@ fn handleCancelIngest(
     if (st_ptr.phase != .open) {
         const terminal_snap = st_ptr.*;
         self.ingest_lock.unlock(self.io);
+        if (terminal_snap.meta_replicating) {
+            try replicateTerminalAndPruneStrict(self, terminal_snap);
+        }
         const dec: wire.ingestion.Decision = switch (terminal_snap.phase) {
             .sealed => .sealed,
             .failed => .cancelled,
@@ -1999,6 +2007,6 @@ fn handleCancelIngest(
     self.ingest_lock.unlock(self.io);
 
     if (!any_open) flushLocalShardsBulkBestEffort(self);
-    replicateTerminalAndPrune(self, snap);
+    try replicateTerminalAndPruneStrict(self, snap);
     return gw_output.Encoded.ingest(out_env, sessionToProgress(self, snap, .accepted), limits);
 }

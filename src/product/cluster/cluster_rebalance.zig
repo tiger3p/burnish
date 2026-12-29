@@ -31,6 +31,7 @@ const cluster_lifecycle = @import("cluster_lifecycle.zig");
 const cluster_ingest = @import("cluster_ingest.zig");
 const reverse_coordinator = @import("reverse_coordinator.zig");
 const snapshot_stream = @import("snapshot_stream.zig");
+const node_components = @import("node_components.zig");
 const cluster_node = @import("cluster_node.zig");
 const ClusterNode = cluster_node.ClusterNode;
 
@@ -55,12 +56,16 @@ fn unmountLocalShardWithMeta(self: *ClusterNode, shard_id: u64, inline_meta_snap
                 removed_worker = kv.value;
                 self.rebalancePerShardLanesLocked();
             }
-            self.raft_host.removeGroup(gid) catch {};
+            self.raft_host.removeGroup(gid) catch |err| {
+                if (err == error.NoSpaceLeft) self.disk_guard.tripEnospc();
+                _ = self.raft_host.detachGroupMemory(gid);
+                self.install.recordPendingWalTombstone(self.allocator, gid);
+                std.log.warn("ClusterNode unmount shard={d} WAL tombstone failed (queued for retry): {s}", .{ shard_id, @errorName(err) });
+            };
             self.refreshRouteCacheLocked();
         }
         self.leader_lock.lockUncancelable(self.io);
         _ = self.shard_leaders.remove(shard_id);
-        _ = self.shard_leader_terms.remove(shard_id);
         self.leader_lock.unlock(self.io);
         // Immediately evict any idle page cursors pinning this unmounted shard so
         // retirement does not wait for the 5-minute cursor TTL, and clear any stale
@@ -83,13 +88,17 @@ fn unmountLocalShardWithMeta(self: *ClusterNode, shard_id: u64, inline_meta_snap
             var new_buf: [96]u8 = undefined;
             const old_path = std.fmt.bufPrint(&old_buf, "shards/shard-{d}", .{shard_id}) catch unreachable;
             const new_path = std.fmt.bufPrint(&new_buf, "shards/retired-{d}-{d}", .{ shard_id, seq }) catch unreachable;
-            var owned_path: ?[]u8 = null;
+            var renamed_path: ?[]const u8 = null;
             if (self.dir.rename(old_path, self.dir, new_path, self.io)) |_| {
-                owned_path = self.allocator.dupe(u8, new_path) catch null;
-            } else |_| {}
+                renamed_path = new_path;
+            } else |err| switch (err) {
+                error.FileNotFound => {},
+                else => std.log.warn("ClusterNode unmount rename {s} -> {s} failed: {s}", .{ old_path, new_path, @errorName(err) }),
+            }
 
-            // `registerMountedLocalShard` pre-reserved capacity in `self.retired`.
-            self.retired.pushAssumeCapacity(self.io, .{ .worker = w, .dir_path = owned_path });
+            // `registerMountedLocalShard` pre-reserved capacity in `self.retired`, and
+            // `RetiredShard.init` stores `renamed_path` inline with zero heap allocation.
+            self.retired.pushAssumeCapacity(self.io, node_components.RetiredShard.init(w, renamed_path));
         }
     }
     self.install.install_lock.unlock(self.io);
@@ -101,7 +110,10 @@ fn unmountLocalShardWithMeta(self: *ClusterNode, shard_id: u64, inline_meta_snap
     }
     self.reapRetiredShards();
     if (inline_meta_snap) |snap| {
-        _ = cluster_control.adoptMetaSnapshot(self, snap) catch {};
+        _ = cluster_control.adoptMetaSnapshot(self, snap) catch |err| {
+            std.log.warn("ClusterNode unmount adoptMetaSnapshot failed (will reconcile): {s}", .{@errorName(err)});
+            self.install.meta_reconcile_needed.store(true, .release);
+        };
     } else {
         _ = cluster_control.syncMetaFromLeader(self);
     }
@@ -296,9 +308,11 @@ pub fn handleFollowerInstall(self: *ClusterNode, pi: raft_host.PendingInstall) v
             restored.deinit();
             return;
         }
-        // Durably persist `meta.ckpt` BEFORE replacing in-memory `self.meta` and
-        // calling `completeInstall` (which persists the WAL snapshot & sends `append_reply`).
-        self.writeMetaCheckpointAtomic(bundle, restored.applied_index) catch {
+        // Durably persist `meta.ckpt` BEFORE committing the WAL snapshot and replacing
+        // in-memory `self.meta`.
+        self.writeMetaCheckpointAtomic(bundle, restored.applied_index) catch |err| {
+            if (err == error.NoSpaceLeft) self.disk_guard.tripEnospc();
+            std.log.warn("ClusterNode follower meta checkpoint write failed: {s}", .{@errorName(err)});
             restored.deinit();
             return;
         };
@@ -317,17 +331,25 @@ pub fn handleFollowerInstall(self: *ClusterNode, pi: raft_host.PendingInstall) v
                 restored.deinit();
                 return;
             }
+            // Commit WAL snapshot install BEFORE mutating in-memory `self.meta` so a
+            // WAL persistence failure (`ENOSPC`/EIO) leaves `self.meta` and Raft state
+            // atomically aligned for `abortInstall` + leader retry.
+            self.raft_host.completeInstall(pi.group, pi.snapshot.index) catch |err| {
+                if (err == error.NoSpaceLeft) self.disk_guard.tripEnospc();
+                std.log.warn("ClusterNode follower meta completeInstall failed (aborting meta swap): {s}", .{@errorName(err)});
+                restored.deinit();
+                return;
+            };
+            install_completed = true;
             self.meta.deinit();
             self.meta = restored;
             self.refreshRouteCacheLocked();
             self.raft_cond.broadcast(self.io);
-            if (self.raft_host.completeInstall(pi.group, pi.snapshot.index)) |_| {
-                install_completed = true;
-            } else |err| {
-                std.log.warn("ClusterNode follower meta completeInstall failed (caches will still sync): {s}", .{@errorName(err)});
-            }
         }
-        cluster_control.syncSchemasFromMeta(self) catch {};
+        cluster_control.syncSchemasFromMeta(self) catch |err| {
+            std.log.warn("ClusterNode follower meta install schema sync failed (will retry): {s}", .{@errorName(err)});
+            self.install.meta_reconcile_needed.store(true, .release);
+        };
         self.syncLocalKeyringFromMeta() catch |err| {
             std.log.warn("ClusterNode follower meta install keyring sync failed (will retry): {s}", .{@errorName(err)});
             self.install.meta_reconcile_needed.store(true, .release);
@@ -452,7 +474,12 @@ pub fn handleFollowerInstall(self: *ClusterNode, pi: raft_host.PendingInstall) v
         w.recordApplyFailure(error.StaleSnapshot);
         return;
     }
-    cluster_control.replaceSchema(self, decoded.schema) catch {};
+    cluster_control.replaceSchema(self, decoded.schema) catch |err| {
+        std.log.warn("ClusterNode follower snapshot shard={d} replaceSchema failed: {s}", .{ sid, @errorName(err) });
+        self.install.meta_reconcile_needed.store(true, .release);
+        w.recordApplyFailure(err);
+        return;
+    };
 
     {
         self.raft_lock.lockUncancelable(self.io);
@@ -480,8 +507,12 @@ pub fn handleFollowerInstall(self: *ClusterNode, pi: raft_host.PendingInstall) v
     }
     if (install_completed) {
         reverse_coordinator.purgeOriginsUpTo(self, sid, rcpt.applied_index);
-        _ = self.raft_host.clock.observeCommitted(rcpt.closed_ts) catch {};
-        self.router.observeClosed(sid, rcpt.closed_ts) catch {};
+        _ = self.raft_host.clock.observeCommitted(rcpt.closed_ts) catch |err| {
+            std.log.warn("ClusterNode follower install shard={d} observeCommitted failed: {s}", .{ sid, @errorName(err) });
+        };
+        self.router.observeClosed(sid, rcpt.closed_ts) catch |err| {
+            std.log.warn("ClusterNode follower install shard={d} observeClosed failed: {s}", .{ sid, @errorName(err) });
+        };
         self.disk_guard.noteActivity();
     }
 }
@@ -523,8 +554,14 @@ pub fn onPeerShardSnapshot(ptr: *anyopaque, a: A, _: t.NodeId, payload: []const 
     // Unmount Group 0 on a node removed from both voters and learners.
     if (payload.len == 4 and std.mem.eql(u8, payload, "MUNM")) {
         self.raft_lock.lockUncancelable(self.io);
-        self.raft_host.removeGroup(t.meta_group) catch {};
+        const rm_res = self.raft_host.removeGroup(t.meta_group);
+        if (rm_res) |_| {} else |err| {
+            if (err == error.NoSpaceLeft) self.disk_guard.tripEnospc();
+            _ = self.raft_host.detachGroupMemory(t.meta_group);
+            self.install.recordPendingWalTombstone(self.allocator, t.meta_group);
+        }
         self.raft_lock.unlock(self.io);
+        try rm_res;
         cluster_control.syncMetaFromLeader(self);
         cluster_control.saveMetaCheckpointBestEffort(self);
         return try a.alloc(u8, 0);
@@ -743,6 +780,7 @@ pub fn onPeerShardSnapshot(ptr: *anyopaque, a: A, _: t.NodeId, payload: []const 
 
         self.raft_lock.lockUncancelable(self.io);
         var converged: u8 = 0;
+        var conf_err: ?anyerror = null;
         if (self.raft_host.groups.get(gid)) |rep| {
             if (rep.core.role == .leader) {
                 if (rep.core.pending_configuration == null and
@@ -752,12 +790,16 @@ pub fn onPeerShardSnapshot(ptr: *anyopaque, a: A, _: t.NodeId, payload: []const 
                 {
                     converged = 1;
                 } else {
-                    _ = self.raft_host.configureGroup(gid, .{ .incoming = voters, .learners = learners }) catch {};
-                    self.raft_cond.broadcast(self.io);
+                    if (self.raft_host.configureGroup(gid, .{ .incoming = voters, .learners = learners })) |_| {
+                        self.raft_cond.broadcast(self.io);
+                    } else |err| {
+                        conf_err = err;
+                    }
                 }
             }
         }
         self.raft_lock.unlock(self.io);
+        if (conf_err) |err| return err;
         const out = try a.alloc(u8, 1);
         out[0] = converged;
         return out;
@@ -788,17 +830,22 @@ pub fn onPeerShardSnapshot(ptr: *anyopaque, a: A, _: t.NodeId, payload: []const 
         self.raft_lock.lockUncancelable(self.io);
         var is_ldr: u8 = 0;
         var triggered = false;
+        var lead_err: ?anyerror = null;
         if (self.raft_host.isLeader(gid)) {
             is_ldr = 1;
         } else if (self.raft_host.groups.get(gid)) |rep| {
             // Never trigger another election term while already campaigning.
             if (rep.core.role != .candidate) {
-                self.raft_host.transferCampaign(gid) catch {};
-                self.raft_cond.broadcast(self.io);
-                triggered = true;
+                if (self.raft_host.transferCampaign(gid)) |_| {
+                    self.raft_cond.broadcast(self.io);
+                    triggered = true;
+                } else |err| {
+                    lead_err = err;
+                }
             }
         }
         self.raft_lock.unlock(self.io);
+        if (lead_err) |err| return err;
         if (triggered) {
             self.queue_lock.lockUncancelable(self.io);
             self.raft_wakeup_requested = true;
@@ -926,15 +973,15 @@ pub fn installStagedRebalancedShardDir(
             .rebind_range = .{ .kind = kind, .range_first = range_first, .range_last = range_last },
             .keep_fenced_until_raft_align = false,
         });
-        cluster_control.replaceSchema(self, decoded.schema) catch {};
+        try cluster_control.replaceSchema(self, decoded.schema);
         w.observePeerReverseAcked(rcpt.applied_index);
         reverse_coordinator.purgeOriginsUpTo(self, shard_id, rcpt.applied_index);
-        _ = self.raft_host.clock.observeCommitted(rcpt.closed_ts) catch {};
-        self.router.observeClosed(shard_id, rcpt.closed_ts) catch {};
+        _ = try self.raft_host.clock.observeCommitted(rcpt.closed_ts);
+        try self.router.observeClosed(shard_id, rcpt.closed_ts);
         self.disk_guard.noteActivity();
         return;
     }
-    cluster_control.replaceSchema(self, decoded.schema) catch {};
+    try cluster_control.replaceSchema(self, decoded.schema);
 
     // Fresh mount: commit pre-validated files into `shards/shard-<id>`, build Core index +
     // cross-shard incoming reverse edges, and persist `BRIMAGE6` + `BRCSR002` + `shard.ckpt`
@@ -983,31 +1030,53 @@ pub fn installStagedRebalancedShardDir(
         const already_owned = if (self.meta.placements.get(shard_id)) |p| t.has(p.voters, self.node_id) else false;
         var preserved_hard: ?@import("../journal/shared_wal.zig").RecoveredGroup = null;
         defer if (preserved_hard) |*ph| ph.deinit(self.allocator);
+        var clear_boot_wal = false;
         if (!self.raft_host.groups.contains(gid)) {
-            if (self.install.boot_unmounted_wal.fetchRemove(gid)) |kv| {
-                var old_rg = kv.value;
+            if (self.install.pending_wal_tombstones.contains(gid)) {
+                _ = self.raft_host.wal.resetGroup(gid) catch |err| {
+                    if (err == error.NoSpaceLeft) self.disk_guard.tripEnospc();
+                    return err;
+                };
+                _ = self.install.pending_wal_tombstones.remove(gid);
+            }
+            if (self.install.boot_unmounted_wal.getPtr(gid)) |old_rg| {
                 if (already_owned and (old_rg.hard.term != 0 or old_rg.hard.vote != 0)) {
                     preserved_hard = .{
                         .group = gid,
                         .hard = .{ .term = old_rg.hard.term, .vote = old_rg.hard.vote, .commit = 0 },
                     };
-                    old_rg.deinit(self.allocator);
+                    clear_boot_wal = true;
                 } else {
-                    old_rg.deinit(self.allocator);
-                    _ = self.raft_host.wal.resetGroup(gid) catch 0;
+                    _ = self.raft_host.wal.resetGroup(gid) catch |err| {
+                        if (err == error.NoSpaceLeft) self.disk_guard.tripEnospc();
+                        return err;
+                    };
+                    if (self.install.boot_unmounted_wal.fetchRemove(gid)) |kv| {
+                        var rem = kv.value;
+                        rem.deinit(self.allocator);
+                    }
                 }
             } else if (!already_owned) {
-                _ = self.raft_host.wal.resetGroup(gid) catch 0;
+                _ = self.raft_host.wal.resetGroup(gid) catch |err| {
+                    if (err == error.NoSpaceLeft) self.disk_guard.tripEnospc();
+                    return err;
+                };
             }
         }
         worker.staged_pending_meta = !already_owned;
         worker.staged_meta_topology_epoch = self.meta.topology_epoch;
         worker.staged_at_ns = if (!already_owned) std.Io.Clock.awake.now(self.io).nanoseconds else 0;
         try self.registerMountedLocalShard(shard_id, eff_voters, worker, if (preserved_hard) |*ph| ph else null, &dir_transferred);
+        if (clear_boot_wal) {
+            if (self.install.boot_unmounted_wal.fetchRemove(gid)) |kv| {
+                var rem = kv.value;
+                rem.deinit(self.allocator);
+            }
+        }
         self.refreshRouteCacheLocked();
     }
-    _ = self.raft_host.clock.observeCommitted(installed_ts) catch {};
-    self.router.observeClosed(shard_id, installed_ts) catch {};
+    _ = try self.raft_host.clock.observeCommitted(installed_ts);
+    try self.router.observeClosed(shard_id, installed_ts);
     cluster_control.saveMetaCheckpointBestEffort(self);
 }
 
@@ -1095,6 +1164,7 @@ pub fn setShardFreezeOnVoters(self: *ClusterNode, shard_id: u64, voters: []const
 
     var newly_frozen_buf: [16]t.NodeId = undefined;
     var newly_frozen_len: usize = 0;
+    var first_unfreeze_err: ?anyerror = null;
 
     for (voters) |nid| {
         if (nid == self.node_id) {
@@ -1110,7 +1180,12 @@ pub fn setShardFreezeOnVoters(self: *ClusterNode, shard_id: u64, voters: []const
             }
             self.raft_lock.unlock(self.io);
             if (enable and maybe_w == null) {
-                if (newly_frozen_len != 0) setShardFreezeOnVoters(self, shard_id, newly_frozen_buf[0..newly_frozen_len], false) catch {};
+                if (newly_frozen_len != 0) {
+                    setShardFreezeOnVoters(self, shard_id, newly_frozen_buf[0..newly_frozen_len], false) catch |rb_err| {
+                        std.log.warn("ClusterNode shard={d} freeze rollback failed (will reconcile): {s}", .{ shard_id, @errorName(rb_err) });
+                        self.install.meta_reconcile_needed.store(true, .release);
+                    };
+                }
                 return error.ShardNotLocal;
             }
             if (enable and !was_fenced and newly_frozen_len < newly_frozen_buf.len) {
@@ -1127,11 +1202,21 @@ pub fn setShardFreezeOnVoters(self: *ClusterNode, shard_id: u64, voters: []const
                 }
             } else |err| {
                 if (enable) {
-                    if (newly_frozen_len != 0) setShardFreezeOnVoters(self, shard_id, newly_frozen_buf[0..newly_frozen_len], false) catch {};
+                    if (newly_frozen_len != 0) {
+                        setShardFreezeOnVoters(self, shard_id, newly_frozen_buf[0..newly_frozen_len], false) catch |rb_err| {
+                            std.log.warn("ClusterNode shard={d} freeze rollback failed (will reconcile): {s}", .{ shard_id, @errorName(rb_err) });
+                            self.install.meta_reconcile_needed.store(true, .release);
+                        };
+                    }
                     return err;
+                } else if (first_unfreeze_err == null) {
+                    first_unfreeze_err = err;
                 }
             }
         }
+    }
+    if (!enable) {
+        if (first_unfreeze_err) |e| return e;
     }
 }
 
@@ -1445,7 +1530,7 @@ pub fn awaitShardLeader(self: *ClusterNode, shard_id: u64, voters: []const t.Nod
         };
         if (local_ldr != 0) {
             self.leader_lock.lockUncancelable(self.io);
-            self.shard_leaders.put(self.allocator, shard_id, local_ldr) catch {};
+            self.recordShardLeaderHintLocked(shard_id, local_ldr, 0);
             self.leader_lock.unlock(self.io);
             return local_ldr;
         }
@@ -1457,7 +1542,7 @@ pub fn awaitShardLeader(self: *ClusterNode, shard_id: u64, voters: []const t.Nod
                     const ldr = std.mem.readInt(u64, rep[0..8], .little);
                     if (ldr != 0) {
                         self.leader_lock.lockUncancelable(self.io);
-                        self.shard_leaders.put(self.allocator, shard_id, ldr) catch {};
+                        self.recordShardLeaderHintLocked(shard_id, ldr, 0);
                         self.leader_lock.unlock(self.io);
                         return ldr;
                     }
@@ -1801,6 +1886,9 @@ pub fn reconcileLocalShardsFromMeta(self: *ClusterNode, meta_linearized: bool) v
     defer to_unmount.deinit(self.allocator);
     var to_tombstone_wal: std.ArrayList(t.GroupId) = .empty;
     defer to_tombstone_wal.deinit(self.allocator);
+    var to_retry_tombstone: std.ArrayList(t.GroupId) = .empty;
+    defer to_retry_tombstone.deinit(self.allocator);
+    var reconcile_incomplete = false;
 
     {
         self.raft_lock.lockUncancelable(self.io);
@@ -1829,7 +1917,9 @@ pub fn reconcileLocalShardsFromMeta(self: *ClusterNode, meta_linearized: bool) v
         var pit = self.meta.placements.valueIterator();
         while (pit.next()) |p| {
             if (t.has(p.voters, self.node_id) and !self.local_shards.contains(p.shard_id)) {
-                to_mount.append(self.allocator, p.shard_id) catch {};
+                to_mount.append(self.allocator, p.shard_id) catch {
+                    reconcile_incomplete = true;
+                };
             }
         }
         const now_ns = std.Io.Clock.awake.now(self.io).nanoseconds;
@@ -1849,7 +1939,9 @@ pub fn reconcileLocalShardsFromMeta(self: *ClusterNode, meta_linearized: bool) v
                 if (w.staged_pending_meta and self.meta.topology_epoch <= w.staged_meta_topology_epoch and !grace_expired) {
                     continue;
                 }
-                to_unmount.append(self.allocator, sid) catch {};
+                to_unmount.append(self.allocator, sid) catch {
+                    reconcile_incomplete = true;
+                };
             }
         }
         // Only tombstone unmounted boot WAL groups AFTER linearizing with live Meta-Raft
@@ -1861,21 +1953,34 @@ pub fn reconcileLocalShardsFromMeta(self: *ClusterNode, meta_linearized: bool) v
                 const sid = raft_host.groupScope(gid);
                 const owned = if (self.meta.placements.get(sid)) |p| t.has(p.voters, self.node_id) else false;
                 if (!owned and !self.local_shards.contains(sid)) {
-                    to_tombstone_wal.append(self.allocator, gid) catch {};
+                    to_tombstone_wal.append(self.allocator, gid) catch {
+                        reconcile_incomplete = true;
+                    };
                 }
             }
+        }
+        var ptit = self.install.pending_wal_tombstones.keyIterator();
+        while (ptit.next()) |gid_ptr| {
+            to_retry_tombstone.append(self.allocator, gid_ptr.*) catch {
+                reconcile_incomplete = true;
+            };
         }
     }
 
     var changed = false;
     for (to_mount.items) |sid| {
         if (self.stopping.load(.acquire)) return;
-        if (mountPreservedLocalShard(self, sid) catch false) {
+        const mounted_preserved = mountPreservedLocalShard(self, sid) catch |err| blk_mp: {
+            std.log.warn("ClusterNode reconcile preserved mount shard={d} failed (falling back to snapshot): {s}", .{ sid, @errorName(err) });
+            break :blk_mp false;
+        };
+        if (mounted_preserved) {
             changed = true;
             continue;
         }
         ensureShardSnapshotOnNode(self, sid, self.node_id) catch |err| {
             std.log.warn("ClusterNode reconcile mount shard={d} failed: {s}", .{ sid, @errorName(err) });
+            reconcile_incomplete = true;
             continue;
         };
         changed = true;
@@ -1905,12 +2010,17 @@ pub fn reconcileLocalShardsFromMeta(self: *ClusterNode, meta_linearized: bool) v
             }
             const still_unowned = if (self.meta.placements.get(sid)) |p| !t.has(p.voters, self.node_id) else true;
             if (!active_layout_now and still_unowned and !self.local_shards.contains(sid)) {
-                if (self.install.boot_unmounted_wal.fetchRemove(gid)) |kv| {
-                    var rg = kv.value;
-                    rg.deinit(self.allocator);
+                if (self.raft_host.wal.resetGroup(gid)) |_| {
+                    if (self.install.boot_unmounted_wal.fetchRemove(gid)) |kv| {
+                        var rg = kv.value;
+                        rg.deinit(self.allocator);
+                    }
+                    did_tombstone = true;
+                } else |err| {
+                    if (err == error.NoSpaceLeft) self.disk_guard.tripEnospc();
+                    std.log.warn("ClusterNode reconcile WAL tombstone gid={d} failed (keeping boot_unmounted_wal for retry): {s}", .{ gid, @errorName(err) });
+                    reconcile_incomplete = true;
                 }
-                _ = self.raft_host.wal.resetGroup(gid) catch 0;
-                did_tombstone = true;
             }
         }
         if (did_tombstone) {
@@ -1920,6 +2030,74 @@ pub fn reconcileLocalShardsFromMeta(self: *ClusterNode, meta_linearized: bool) v
             changed = true;
         }
         self.install.install_lock.unlock(self.io);
+    }
+    // Retry any previously deferred WAL tombstones (from failed `removeGroup` during unmount/MUNM).
+    for (to_retry_tombstone.items) |gid| {
+        if (self.stopping.load(.acquire)) return;
+        self.install.install_lock.lockUncancelable(self.io);
+        defer self.install.install_lock.unlock(self.io);
+        self.raft_lock.lockUncancelable(self.io);
+        defer self.raft_lock.unlock(self.io);
+        if (!self.install.pending_wal_tombstones.contains(gid)) continue;
+        if (self.raft_host.groups.contains(gid)) {
+            _ = self.install.pending_wal_tombstones.remove(gid);
+            continue;
+        }
+        if (self.raft_host.wal.resetGroup(gid)) |_| {
+            _ = self.install.pending_wal_tombstones.remove(gid);
+            changed = true;
+        } else |err| {
+            if (err == error.NoSpaceLeft) self.disk_guard.tripEnospc();
+            std.log.warn("ClusterNode reconcile retry WAL tombstone gid={d} failed: {s}", .{ gid, @errorName(err) });
+            reconcile_incomplete = true;
+        }
+    }
+    // Retry any deferred `drop_collection` `BRSHDPRG` reverse-edge purges on surviving target shards.
+    {
+        var pending_purges: std.ArrayList(node_components.InstallCoordinator.PendingReversePurge) = .empty;
+        defer {
+            for (pending_purges.items) |it| self.allocator.free(it.source_kind);
+            pending_purges.deinit(self.allocator);
+        }
+        self.install.job_lock.lockUncancelable(self.io);
+        if (self.install.pending_reverse_purges.items.len != 0) {
+            pending_purges = self.install.pending_reverse_purges;
+            self.install.pending_reverse_purges = .empty;
+        }
+        self.install.job_lock.unlock(self.io);
+
+        for (pending_purges.items) |item| {
+            if (self.stopping.load(.acquire)) {
+                self.install.recordPendingReversePurge(self.allocator, self.io, item.target_shard_id, item.source_kind);
+                continue;
+            }
+            const still_exists = blk_ex: {
+                self.raft_lock.lockUncancelable(self.io);
+                defer self.raft_lock.unlock(self.io);
+                break :blk_ex self.meta.placements.contains(item.target_shard_id);
+            };
+            if (!still_exists) continue;
+            const buf = shard_codec.encodePurgeReverseSourceKind(self.allocator, item.target_shard_id, item.source_kind) catch {
+                self.install.recordPendingReversePurge(self.allocator, self.io, item.target_shard_id, item.source_kind);
+                reconcile_incomplete = true;
+                continue;
+            };
+            defer buf.release();
+            var outs: std.ArrayList(shard_state.ItemOutcome) = .empty;
+            defer outs.deinit(self.allocator);
+            _ = self.submitToShardLeader(item.target_shard_id, buf, 5 * std.time.ns_per_s, &outs) catch |err| switch (err) {
+                error.ShardNotLocal, error.UnknownShard, error.CollectionNotFound => continue,
+                else => {
+                    std.log.warn("ClusterNode reconcile retry BRSHDPRG target_shard={d} kind={s} failed: {s}", .{ item.target_shard_id, item.source_kind, @errorName(err) });
+                    self.install.recordPendingReversePurge(self.allocator, self.io, item.target_shard_id, item.source_kind);
+                    reconcile_incomplete = true;
+                    continue;
+                },
+            };
+        }
+    }
+    if (reconcile_incomplete) {
+        self.install.meta_reconcile_needed.store(true, .release);
     }
     if (changed) {
         cluster_control.saveMetaCheckpointBestEffort(self);
@@ -2058,7 +2236,16 @@ pub fn recoverFencedShard(self: *ClusterNode, shard_id: u64, timeout_ns: u64) !c
         };
         if (locally_leader) {
             const rem_step: u64 = @intCast(@min(deadline - now, 2 * std.time.ns_per_s));
-            stepDownFencedGroupLeader(self, gid, voters, rem_step) catch {};
+            stepDownFencedGroupLeader(self, gid, voters, rem_step) catch |err| {
+                std.log.warn("ClusterNode recoverFencedShard shard={d} stepDown failed: {s}", .{ shard_id, @errorName(err) });
+                self.raft_lock.lockUncancelable(self.io);
+                if (!self.stopping.load(.acquire)) {
+                    self.raft_cond.waitTimeout(self.io, &self.raft_lock, .{
+                        .duration = .{ .raw = .fromNanoseconds(50 * std.time.ns_per_ms), .clock = .awake },
+                    }) catch {};
+                }
+                self.raft_lock.unlock(self.io);
+            };
             continue;
         }
 
@@ -2173,7 +2360,7 @@ pub fn recoverFencedShard(self: *ClusterNode, shard_id: u64, timeout_ns: u64) !c
                     .body_part_bytes = self.plan.body_part_bytes,
                     .keep_fenced_until_raft_align = true,
                 });
-                cluster_control.replaceSchema(self, decoded.schema) catch {};
+                try cluster_control.replaceSchema(self, decoded.schema);
                 eff_applied = @max(rcpt.applied_index, snap_applied);
                 eff_term = if (rcpt.applied_term != 0) rcpt.applied_term else snap_term;
 
@@ -2198,10 +2385,14 @@ pub fn recoverFencedShard(self: *ClusterNode, shard_id: u64, timeout_ns: u64) !c
                     if (unlinked != 0) _ = self.wal_unlinked_count.fetchAdd(unlinked, .monotonic);
                     w.clearApplyFailureAfterRecovery();
                     const installed_ts = w.currentClosedTs();
-                    _ = self.raft_host.clock.observeCommitted(installed_ts) catch {};
+                    _ = self.raft_host.clock.observeCommitted(installed_ts) catch |err| {
+                        std.log.warn("ClusterNode recoverFencedShard shard={d} observeCommitted failed: {s}", .{ shard_id, @errorName(err) });
+                    };
                     w.observePeerReverseAcked(eff_applied);
                     reverse_coordinator.purgeOriginsUpTo(self, shard_id, eff_applied);
-                    self.router.observeClosed(shard_id, installed_ts) catch {};
+                    self.router.observeClosed(shard_id, installed_ts) catch |err| {
+                        std.log.warn("ClusterNode recoverFencedShard shard={d} observeClosed failed: {s}", .{ shard_id, @errorName(err) });
+                    };
                     self.raft_cond.broadcast(self.io);
                 }
             }

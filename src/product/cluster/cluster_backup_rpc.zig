@@ -83,7 +83,7 @@ pub fn handlePeerBackupRpc(self: *ClusterNode, a: A, payload: []const u8) ![]u8 
     if (std.mem.eql(u8, tag, "BKCL")) {
         const ts = try r.int(u64);
         try r.end();
-        _ = self.raft_host.clock.observeCommitted(ts) catch {};
+        _ = try self.raft_host.clock.observeCommitted(ts);
         return a.dupe(u8, "OK");
     }
 
@@ -218,7 +218,7 @@ pub fn handlePeerBackupRpc(self: *ClusterNode, a: A, payload: []const u8) ![]u8 
                 max_idx = @max(max_idx, w.currentAppliedIndex());
                 local_hlc = @max(local_hlc, w.currentClosedTs());
             }
-            local_hlc = @max(local_hlc, self.raft_host.clock.now() catch 0);
+            local_hlc = @max(local_hlc, try self.raft_host.clock.now());
         }
         var ow = codec.Writer{ .allocator = a };
         errdefer ow.deinit();
@@ -233,7 +233,7 @@ pub fn handlePeerBackupRpc(self: *ClusterNode, a: A, payload: []const u8) ![]u8 
         const min_hlc = try r.int(u64);
         try r.end();
         const gid = raft_host.shardGroup(shard_id);
-        if (min_hlc != 0) _ = self.raft_host.clock.observeCommitted(min_hlc) catch {};
+        if (min_hlc != 0) _ = try self.raft_host.clock.observeCommitted(min_hlc);
         self.raft_lock.lockUncancelable(self.io);
         self.raft_host.setGroupRestorePause(gid, 0);
         if (self.raft_host.groups.get(gid)) |rep| {
@@ -313,7 +313,7 @@ pub fn handlePeerBackupRpc(self: *ClusterNode, a: A, payload: []const u8) ![]u8 
         try r.end();
         var sub_buf: [96]u8 = undefined;
         const sub = formatStageDir(&sub_buf, restore_id, shard_id);
-        self.dir.deleteTree(self.io, sub) catch {};
+        try self.dir.deleteTree(self.io, sub);
         var sdir = try self.dir.createDirPathOpen(self.io, sub, .{});
         if (comptime @import("builtin").os.tag != .windows) {
             _ = std.c.fchmod(sdir.handle, @as(std.c.mode_t, 0o700));
@@ -413,7 +413,10 @@ pub fn handlePeerBackupRpc(self: *ClusterNode, a: A, payload: []const u8) ![]u8 
             var it = sdir.iterate();
             while (it.next(self.io) catch null) |entry| {
                 if (entry.kind == .directory and std.mem.startsWith(u8, entry.name, prefix)) {
-                    names.append(a, a.dupe(u8, entry.name) catch continue) catch {};
+                    const dup = a.dupe(u8, entry.name) catch continue;
+                    names.append(a, dup) catch {
+                        a.free(dup);
+                    };
                 }
             }
             for (names.items) |nm| sdir.deleteTree(self.io, nm) catch {};
@@ -477,7 +480,7 @@ fn createStageFile(raw_io: std.Io, sio: std.Io, dir: std.Io.Dir, sub_path: []con
     const f = try dir.createFile(sio, sub_path, .{ .read = true, .truncate = true, .permissions = perms });
     errdefer f.close(sio);
     if (comptime @import("builtin").os.tag != .windows) {
-        f.setPermissions(raw_io, .fromMode(0o600)) catch {};
+        try f.setPermissions(raw_io, .fromMode(0o600));
     }
     return f;
 }
@@ -581,7 +584,10 @@ fn installStagedRestoredShardOnLocalNode(
             }
             try durability.file(self.io, pf);
             pf.close(self.io);
-            sdir.deleteFile(self.io, sname) catch {};
+            sdir.deleteFile(self.io, sname) catch |err| switch (err) {
+                error.FileNotFound => {},
+                else => return err,
+            };
         }
 
         var st = blk_st: {
@@ -591,7 +597,10 @@ fn installStagedRestoredShardOnLocalNode(
             break :blk_st try shard_engine_mod.readCheckpointFromFile(a, sio, sf, st_stat.size);
         };
         defer st.deinit();
-        sdir.deleteFile(self.io, raw_state_stage_file) catch {};
+        sdir.deleteFile(self.io, raw_state_stage_file) catch |err| switch (err) {
+            error.FileNotFound => {},
+            else => return err,
+        };
 
         if (expected_rev_bytes == 0) {
             if (sdir.openFile(sio, incoming_rev_stage_file, .{ .mode = .read_only })) |rf| {
@@ -618,7 +627,10 @@ fn installStagedRestoredShardOnLocalNode(
                 return error.CorruptBackupBlob;
             }
             rf.close(sio);
-            sdir.deleteFile(self.io, incoming_rev_stage_file) catch {};
+            sdir.deleteFile(self.io, incoming_rev_stage_file) catch |err| switch (err) {
+                error.FileNotFound => {},
+                else => return err,
+            };
 
             var roff: usize = 0;
             while (roff < rbytes.len) {
@@ -647,7 +659,7 @@ fn installStagedRestoredShardOnLocalNode(
         try durability.directory(self.io, sdir);
     }
 
-    _ = self.raft_host.clock.observeCommitted(restore_cut_hlc) catch {};
+    _ = try self.raft_host.clock.observeCommitted(restore_cut_hlc);
 
     const sorted_voters = try a.dupe(t.NodeId, voters);
     defer a.free(sorted_voters);
@@ -701,8 +713,10 @@ fn installStagedRestoredShardOnLocalNode(
             w.clearApplyFailureAfterRecovery();
             w.observePeerReverseAcked(restore_index);
             reverse_coordinator.purgeOriginsUpTo(self, shard_id, restore_index);
-            self.router.observeClosed(shard_id, w.currentClosedTs()) catch {};
             self.raft_cond.broadcast(self.io);
+            self.router.observeClosed(shard_id, w.currentClosedTs()) catch |err| {
+                std.log.warn("ClusterNode restore hot reinstall shard={d} observeClosed failed: {s}", .{ shard_id, @errorName(err) });
+            };
         }
         self.disk_guard.noteActivity();
         return;
@@ -760,14 +774,26 @@ fn installStagedRestoredShardOnLocalNode(
     {
         self.raft_lock.lockUncancelable(self.io);
         defer self.raft_lock.unlock(self.io);
+        // Commit durable WAL tombstone BEFORE clearing `boot_unmounted_wal` or mounting
+        // the restored worker so an `ENOSPC`/EIO failure never leaves stale WAL records
+        // that could resurrect on restart (`ZS-480`).
+        if (self.raft_host.groups.contains(gid)) {
+            self.raft_host.removeGroup(gid) catch |err| {
+                if (err == error.NoSpaceLeft) self.disk_guard.tripEnospc();
+                self.install.recordPendingWalTombstone(self.allocator, gid);
+                return err;
+            };
+        } else {
+            _ = self.raft_host.wal.resetGroup(gid) catch |err| {
+                if (err == error.NoSpaceLeft) self.disk_guard.tripEnospc();
+                self.install.recordPendingWalTombstone(self.allocator, gid);
+                return err;
+            };
+        }
+        _ = self.install.pending_wal_tombstones.remove(gid);
         if (self.install.boot_unmounted_wal.fetchRemove(gid)) |kv| {
             var old_rg = kv.value;
             old_rg.deinit(self.allocator);
-        }
-        if (self.raft_host.groups.contains(gid)) {
-            self.raft_host.removeGroup(gid) catch {};
-        } else {
-            _ = self.raft_host.wal.resetGroup(gid) catch 0;
         }
         worker.staged_pending_meta = true;
         worker.staged_meta_topology_epoch = self.meta.topology_epoch;
@@ -779,10 +805,17 @@ fn installStagedRestoredShardOnLocalNode(
             .configuration = .{ .incoming = sorted_voters },
             .manifest = ckpt_digest,
         }) catch |err| {
-            // Roll back partial mount under `raft_lock` so `local_shards` & `raft_host.groups`
-            // never diverge or leak an uninitialized staged worker (`ZS-386`).
+            // Roll back partial mount under `raft_lock` infallibly (`detachGroupMemory`) so
+            // `local_shards` & `raft_host.groups` never diverge or leak an uninitialized staged
+            // worker, and queue durable WAL tombstone if `wal.resetGroup` fails (`ZS-386`, `ZS-480`).
+            if (err == error.NoSpaceLeft) self.disk_guard.tripEnospc();
             _ = self.local_shards.remove(shard_id);
-            self.raft_host.removeGroup(gid) catch {};
+            _ = self.raft_host.detachGroupMemory(gid);
+            _ = self.raft_host.wal.resetGroup(gid) catch |werr| blk_w: {
+                if (werr == error.NoSpaceLeft) self.disk_guard.tripEnospc();
+                self.install.recordPendingWalTombstone(self.allocator, gid);
+                break :blk_w 0;
+            };
             self.rebalancePerShardLanesLocked();
             self.refreshRouteCacheLocked();
             dir_transferred = false;
@@ -794,6 +827,6 @@ fn installStagedRestoredShardOnLocalNode(
         self.refreshRouteCacheLocked();
         self.raft_cond.broadcast(self.io);
     }
-    self.router.observeClosed(shard_id, worker.currentClosedTs()) catch {};
+    try self.router.observeClosed(shard_id, worker.currentClosedTs());
 }
 

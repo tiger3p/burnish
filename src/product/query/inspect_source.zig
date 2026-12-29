@@ -625,7 +625,8 @@ fn appendJsonValueLossless(
                 try out.appendSlice(a, "null");
             } else {
                 var buf: [64]u8 = undefined;
-                const s = std.fmt.bufPrint(&buf, "{d}", .{n}) catch unreachable;
+                const s = std.fmt.bufPrint(&buf, "{d}", .{n}) catch
+                    std.fmt.bufPrint(&buf, "{e}", .{n}) catch unreachable;
                 try out.appendSlice(a, s);
             }
         },
@@ -964,8 +965,8 @@ fn evaluateInnerHitsForHit(
                         }
                     }
                     if (!cache_hit) {
-                        const parsed_opt = std.json.parseFromSlice(std.json.Value, sa, raw_values[w.row_index], .{ .parse_numbers = false }) catch null;
-                        cached_val = if (parsed_opt) |p| p.value else null;
+                        const parsed = try std.json.parseFromSlice(std.json.Value, sa, raw_values[w.row_index], .{ .parse_numbers = false });
+                        cached_val = parsed.value;
                         try parsed_cache.append(sa, .{ .fid = fid, .row_index = w.row_index, .value = cached_val });
                     }
                     const json_val = cached_val orelse continue;
@@ -1464,4 +1465,33 @@ test "formatCanonicalSourceJson encodes all field types, multi_valued, binary, r
     try std.testing.expectEqual(@as(usize, 3), wrapped.nodes.len);
     try std.testing.expectApproxEqAbs(@as(f32, 7.75), wrapped.nodes[wrapped.root].value, 1e-6);
     try std.testing.expectEqual(inspect.ExplainRelation.child, wrapped.nodes[1].relation);
+}
+
+test "ZS-473: appendJsonValueLossless handles extreme finite f64 without bufPrint overflow" {
+    const a = std.testing.allocator;
+    var out: std.ArrayList(u8) = .empty;
+    defer out.deinit(a);
+
+    try appendJsonValueLossless(&out, a, .{ .float = 1.7976931348623157e308 }, null);
+    try out.append(a, ',');
+    try appendJsonValueLossless(&out, a, .{ .float = -1.0e308 }, null);
+    try out.append(a, ',');
+    try appendJsonValueLossless(&out, a, .{ .float = 1.0e-308 }, null);
+    try out.append(a, ',');
+    try appendJsonValueLossless(&out, a, .{ .float = std.math.nan(f64) }, null);
+
+    var wrapped: std.ArrayList(u8) = .empty;
+    defer wrapped.deinit(a);
+    try wrapped.append(a, '[');
+    try wrapped.appendSlice(a, out.items);
+    try wrapped.append(a, ']');
+
+    var parsed = try std.json.parseFromSlice(std.json.Value, a, wrapped.items, .{});
+    defer parsed.deinit();
+    const arr = parsed.value.array.items;
+    try std.testing.expectEqual(@as(usize, 4), arr.len);
+    try std.testing.expect(arr[0].float > 1.0e307);
+    try std.testing.expect(arr[1].float < -9.0e307);
+    try std.testing.expect(arr[2].float > 0.0 and arr[2].float < 1.0e-307);
+    try std.testing.expect(arr[3] == .null);
 }

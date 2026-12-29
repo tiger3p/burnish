@@ -81,6 +81,8 @@ pub const EncryptedStorageIo = struct {
         refs: usize = 1,
         writable: bool,
         corrupt: bool = false,
+        header_dirty: bool = false,
+        pending_logical_len: u64 = 0,
         mutex: Io.Mutex = .init,
         hdr: cipher_mod.Zseat2FileHeader,
         stream_pos: u64 = 0,
@@ -318,6 +320,7 @@ pub const EncryptedStorageIo = struct {
             .refs = 1,
             .writable = writable,
             .corrupt = corrupt,
+            .pending_logical_len = hdr.logical_len,
             .hdr = hdr,
             .stream_pos = 0,
         };
@@ -583,10 +586,18 @@ pub const EncryptedStorageIo = struct {
     }
 
     fn flushUpdatedHeaderLocked(self: *EncryptedStorageIo, file: File, tf: *TrackedFile, new_logical_len: u64) File.WritePositionalError!void {
-        tf.hdr.logical_len = new_logical_len;
+        var next_hdr = tf.hdr;
+        next_hdr.logical_len = new_logical_len;
         var hdr_bytes: [cipher_mod.zseat2_header_bytes]u8 = undefined;
-        cipher_mod.encodeZseat2Header(&hdr_bytes, tf.hdr);
-        try self.rawWriteAll(file, &hdr_bytes, 0);
+        cipher_mod.encodeZseat2Header(&hdr_bytes, next_hdr);
+        self.rawWriteAll(file, &hdr_bytes, 0) catch |err| {
+            tf.header_dirty = true;
+            tf.pending_logical_len = new_logical_len;
+            return err;
+        };
+        tf.hdr.logical_len = new_logical_len;
+        tf.header_dirty = false;
+        tf.pending_logical_len = new_logical_len;
     }
 
     fn zeroExtendLocked(
@@ -641,6 +652,9 @@ pub const EncryptedStorageIo = struct {
         disk_buf: []u8,
         plain_buf: []u8,
     ) File.WritePositionalError!void {
+        if (tf.header_dirty) {
+            try self.flushUpdatedHeaderLocked(file, tf, tf.pending_logical_len);
+        }
         if (bytes.len == 0) return;
         if (offset > tf.hdr.logical_len) {
             try self.zeroExtendLocked(file, tf, offset, disk_buf, plain_buf);
@@ -686,11 +700,18 @@ pub const EncryptedStorageIo = struct {
                 plain_slice,
                 disk_buf[0..new_disk_len],
             ) catch {
-                if (max_len != tf.hdr.logical_len) self.flushUpdatedHeaderLocked(file, tf, max_len) catch {};
+                if (max_len != tf.hdr.logical_len) {
+                    // Best-effort commit of already-written prior chunks; on failure
+                    // `flushUpdatedHeaderLocked` leaves `tf.hdr.logical_len` unchanged
+                    // and marks `tf.header_dirty = true` so the next write/sync retries.
+                    self.flushUpdatedHeaderLocked(file, tf, max_len) catch {};
+                }
                 return error.SystemResources;
             };
             self.rawWriteAll(file, disk_buf[0..new_disk_len], chunkPhysOffset(c_idx)) catch |werr| {
-                if (max_len != tf.hdr.logical_len) self.flushUpdatedHeaderLocked(file, tf, max_len) catch {};
+                if (max_len != tf.hdr.logical_len) {
+                    self.flushUpdatedHeaderLocked(file, tf, max_len) catch {};
+                }
                 return werr;
             };
             self.cacheInvalidate(tf.hdr.file_salt, c_idx);
@@ -1042,13 +1063,21 @@ pub const EncryptedStorageIo = struct {
             tf.mutex.lockUncancelable(self.base_io);
             defer tf.mutex.unlock(self.base_io);
             if (!tf.writable) return error.AccessDenied;
-            if (new_len == tf.hdr.logical_len) return;
+            if (new_len == tf.hdr.logical_len and !tf.header_dirty) return;
+            const cur_len = if (tf.header_dirty) tf.pending_logical_len else tf.hdr.logical_len;
+            if (new_len == cur_len) {
+                self.flushUpdatedHeaderLocked(file, tf, new_len) catch return error.InputOutput;
+                return;
+            }
 
             var disk_buf: [cipher_mod.zseat2_chunk_disk_bytes]u8 = undefined;
             var plain_buf: [cipher_mod.zseat_chunk_plain_bytes]u8 = undefined;
             defer std.crypto.secureZero(u8, &plain_buf);
 
-            if (new_len > tf.hdr.logical_len) {
+            if (new_len > cur_len) {
+                if (tf.header_dirty) {
+                    self.flushUpdatedHeaderLocked(file, tf, cur_len) catch return error.InputOutput;
+                }
                 self.zeroExtendLocked(file, tf, new_len, &disk_buf, &plain_buf) catch |err| return switch (err) {
                     error.FileTooBig => error.FileTooBig,
                     error.AccessDenied => error.AccessDenied,
@@ -1060,13 +1089,14 @@ pub const EncryptedStorageIo = struct {
                 return;
             }
 
-            // Shrinking (`new_len < tf.hdr.logical_len`): re-encrypt partial tail chunk if needed,
+            // Shrinking (`new_len < cur_len`): re-encrypt partial tail chunk if needed,
             // truncate physical file, invalidate truncated/rewritten chunks, and commit 64B header.
-            const old_chunks = (tf.hdr.logical_len + cipher_mod.zseat_chunk_plain_bytes - 1) / cipher_mod.zseat_chunk_plain_bytes;
+            const max_cached_len = @max(tf.hdr.logical_len, cur_len);
+            const old_chunks = (max_cached_len + cipher_mod.zseat_chunk_plain_bytes - 1) / cipher_mod.zseat_chunk_plain_bytes;
             const first_invalid = new_len / cipher_mod.zseat_chunk_plain_bytes;
             if (new_len > 0 and (new_len % cipher_mod.zseat_chunk_plain_bytes) != 0) {
                 const last_c = (new_len - 1) / cipher_mod.zseat_chunk_plain_bytes;
-                const old_c_len = chunkPlainLenAt(tf.hdr.logical_len, last_c);
+                const old_c_len = chunkPlainLenAt(cur_len, last_c);
                 const new_c_len: usize = @intCast(new_len - last_c * cipher_mod.zseat_chunk_plain_bytes);
                 const old_disk_len = cipher_mod.zseat2_chunk_overhead_bytes + old_c_len;
                 const nr = self.rawReadAll(file, disk_buf[0..old_disk_len], chunkPhysOffset(last_c)) catch return error.InputOutput;
@@ -1312,6 +1342,19 @@ pub const EncryptedStorageIo = struct {
         };
     }
 
+    fn vtFileSync(userdata: ?*anyopaque, file: File) File.SyncError!void {
+        const self = fromUserdata(userdata);
+        if (self.retainTracked(file.handle)) |tf| {
+            defer self.releaseTracked(tf);
+            tf.mutex.lockUncancelable(self.base_io);
+            defer tf.mutex.unlock(self.base_io);
+            if (tf.header_dirty) {
+                self.flushUpdatedHeaderLocked(file, tf, tf.pending_logical_len) catch return error.InputOutput;
+            }
+        }
+        return self.base_io.vtable.fileSync(self.base_io.userdata, file);
+    }
+
     const vtable: Io.VTable = blk: {
         var vt: Io.VTable = undefined;
         const st = @typeInfo(Io.VTable).@"struct";
@@ -1325,6 +1368,7 @@ pub const EncryptedStorageIo = struct {
         vt.dirStatFile = &vtDirStatFile;
         vt.fileClose = &vtFileClose;
         vt.fileStat = &vtFileStat;
+        vt.fileSync = &vtFileSync;
         vt.fileLength = &vtFileLength;
         vt.fileReadPositional = &vtFileReadPositional;
         vt.fileWritePositional = &vtFileWritePositional;

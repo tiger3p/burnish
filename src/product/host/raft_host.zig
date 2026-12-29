@@ -608,19 +608,32 @@ pub const RaftHost = struct {
     /// Drive ONE logical tick across all mounted Raft groups on this node
     /// (shared tick wheel — O(groups), zero per-group threads) and advance
     /// idle shard leaders' HLC `closed_ts` so distributed reads never stall.
+    /// Per-group errors are isolated so one failing group never starves heartbeats
+    /// or elections on sibling groups (including Meta-Raft).
     pub fn tickAll(self: *RaftHost, now: u64, entropy: u64) !void {
         const awake_now: i96 = if (self.clock.io) |io| std.Io.Clock.awake.now(io).nanoseconds else 0;
+        var first_err: ?anyerror = null;
         var it = self.groups.valueIterator();
         while (it.next()) |gp| {
             const rep = gp.*;
             if (rep.paused_until_ns != 0 and awake_now < rep.paused_until_ns) continue;
-            var turn = try rep.core.step(.{ .deadline = .{ .now = now, .entropy = entropy } });
-            try self.consumeTurn(rep, &turn);
+            var turn = rep.core.step(.{ .deadline = .{ .now = now, .entropy = entropy } }) catch |err| {
+                if (first_err == null) first_err = err;
+                continue;
+            };
+            self.consumeTurn(rep, &turn) catch |err| {
+                if (first_err == null) first_err = err;
+                continue;
+            };
             if (rep.group != t.meta_group and self.canAdvanceClosedTs(rep.group)) {
-                const ts = try self.clock.now();
+                const ts = self.clock.now() catch |err| {
+                    if (first_err == null) first_err = err;
+                    continue;
+                };
                 if (ts > rep.closed_ts) rep.closed_ts = ts;
             }
         }
+        if (first_err) |err| return err;
     }
 
     /// Returns true if `group` currently has any unpersisted Raft `Persist`
@@ -931,59 +944,98 @@ pub const RaftHost = struct {
         }
     }
 
-    /// Unmount a Raft group (e.g. after a shard rebalances off this node) and
-    /// reclaim its in-memory state, queued persists/messages, and WAL watermark.
-    pub fn removeGroup(self: *RaftHost, group: t.GroupId) !void {
-        const kv = self.groups.fetchRemove(group) orelse return;
+    /// Infallibly remove a Raft group's in-memory state and queued persists/messages
+    /// without touching disk WAL (used by rollback paths after an uncommitted mount
+    /// or before a separate WAL tombstone step).
+    pub fn detachGroupMemory(self: *RaftHost, group: t.GroupId) bool {
+        const kv = self.groups.fetchRemove(group) orelse return false;
         const rep = kv.value;
-        // Purge queued persists/outbox/committed/installs BEFORE resetting WAL so a
+        // Purge queued persists/outbox/committed/installs BEFORE releasing memory so a
         // subsequent `flushGroupCommit()` can never resurrect the removed group (`ZS-366`).
         self.purgeGroupQueues(group, std.math.maxInt(u64));
         rep.deinit(self.allocator);
         self.allocator.destroy(rep);
+        return true;
+    }
+
+    /// Unmount a Raft group (e.g. after a shard rebalances off this node) and
+    /// reclaim its in-memory state, queued persists/messages, and WAL watermark.
+    pub fn removeGroup(self: *RaftHost, group: t.GroupId) !void {
+        if (!self.detachGroupMemory(group)) return;
         _ = try self.wal.resetGroup(group);
     }
 
     fn evictEntriesThrough(self: *RaftHost, rep: *GroupReplica, through: u64) void {
+        _ = self;
         if (rep.entries.count() == 0) return;
-        var drop: std.ArrayList(u64) = .empty;
-        defer drop.deinit(self.allocator);
-        var it = rep.entries.keyIterator();
-        while (it.next()) |k| if (k.* <= through) drop.append(self.allocator, k.*) catch return;
-        for (drop.items) |k| {
-            if (rep.entries.fetchRemove(k)) |kv| {
-                var e = kv.value;
-                e.deinit();
+        var batch: [256]u64 = undefined;
+        while (true) {
+            var n: usize = 0;
+            var it = rep.entries.keyIterator();
+            while (it.next()) |k| {
+                if (k.* <= through) {
+                    batch[n] = k.*;
+                    n += 1;
+                    if (n == batch.len) break;
+                }
             }
+            if (n == 0) break;
+            for (batch[0..n]) |k| {
+                if (rep.entries.fetchRemove(k)) |kv| {
+                    var e = kv.value;
+                    e.deinit();
+                }
+            }
+            if (n < batch.len) break;
         }
     }
 
     fn evictAppliedEntriesOverBytes(self: *RaftHost, rep: *GroupReplica, max_bytes: usize) void {
+        _ = self;
         if (rep.entries.count() <= 2) return;
         var total_bytes: usize = 0;
+        var applied_count: usize = 0;
+        var max1: u64 = 0;
+        var max2: u64 = 0;
         var it = rep.entries.iterator();
         while (it.next()) |kv| {
-            if (kv.key_ptr.* <= rep.applied_index) {
+            const idx = kv.key_ptr.*;
+            if (idx <= rep.applied_index) {
+                applied_count += 1;
+                if (idx >= max1) {
+                    max2 = max1;
+                    max1 = idx;
+                } else if (idx > max2) {
+                    max2 = idx;
+                }
                 if (kv.value_ptr.payload) |p| total_bytes += p.bytes().len;
             }
         }
-        if (total_bytes <= max_bytes) return;
-        var keys: std.ArrayList(u64) = .empty;
-        defer keys.deinit(self.allocator);
-        var kit = rep.entries.keyIterator();
-        while (kit.next()) |k| {
-            if (k.* <= rep.applied_index) keys.append(self.allocator, k.*) catch return;
-        }
-        if (keys.items.len <= 2) return;
-        std.mem.sort(u64, keys.items, {}, std.sort.asc(u64));
-        const evictable = keys.items.len - 2;
-        for (keys.items[0..evictable]) |k| {
-            if (total_bytes <= max_bytes) break;
-            if (rep.entries.fetchRemove(k)) |kv| {
-                var e = kv.value;
-                if (e.payload) |p| total_bytes -|= p.bytes().len;
-                e.deinit();
+        if (total_bytes <= max_bytes or applied_count <= 2) return;
+        // Evict in zero-allocation fixed batches, always preserving the two
+        // highest applied indices (`max2`, `max1`) without heap allocation.
+        var batch: [256]u64 = undefined;
+        while (total_bytes > max_bytes) {
+            var n: usize = 0;
+            var kit = rep.entries.keyIterator();
+            while (kit.next()) |k| {
+                const idx = k.*;
+                if (idx <= rep.applied_index and idx < max2) {
+                    batch[n] = idx;
+                    n += 1;
+                    if (n == batch.len) break;
+                }
             }
+            if (n == 0) break;
+            for (batch[0..n]) |k| {
+                if (total_bytes <= max_bytes) break;
+                if (rep.entries.fetchRemove(k)) |kv| {
+                    var e = kv.value;
+                    if (e.payload) |p| total_bytes -|= p.bytes().len;
+                    e.deinit();
+                }
+            }
+            if (n < batch.len) break;
         }
     }
 
@@ -1040,13 +1092,23 @@ pub const RaftHost = struct {
     }
 
     /// Notify all mounted Shard-Raft groups that authenticated peer `peer_id` is online.
+    /// Isolates per-group errors so one failing group never suppresses peer readiness
+    /// notifications for remaining groups.
     pub fn peerReady(self: *RaftHost, peer_id: t.NodeId) !void {
+        var first_err: ?anyerror = null;
         var it = self.groups.valueIterator();
         while (it.next()) |gp| {
             const rep = gp.*;
-            var turn = try rep.core.step(.{ .peer_ready = peer_id });
-            try self.consumeTurn(rep, &turn);
+            var turn = rep.core.step(.{ .peer_ready = peer_id }) catch |err| {
+                if (first_err == null) first_err = err;
+                continue;
+            };
+            self.consumeTurn(rep, &turn) catch |err| {
+                if (first_err == null) first_err = err;
+                continue;
+            };
         }
+        if (first_err) |err| return err;
     }
 
     /// Advance a mounted Shard-Raft group toward `target` using Raft Ch. 6
@@ -1378,7 +1440,7 @@ pub const RaftHost = struct {
                                 const un = unwrapTimestamp(p.bytes());
                                 if (un.ts) |replicated_ts| {
                                     ts = replicated_ts;
-                                    _ = self.clock.observeCommitted(replicated_ts) catch {};
+                                    _ = try self.clock.observeCommitted(replicated_ts);
                                     body_buf = try t.Buffer.copy(self.allocator, un.body);
                                 } else {
                                     ts = try self.clock.now();
@@ -2300,4 +2362,45 @@ test "ZS-383 RaftHost.addGroup fails closed on corrupt committed configuration e
     const rg = ob.recovery.groups.getPtr(g);
     const res = ob.host.addGroup(g, cfg, .{ .incoming = &voters }, rg);
     try std.testing.expect(std.meta.isError(res));
+}
+
+test "ZS-481 RaftHost zero-alloc evictEntriesThrough >256 entries and infallible detachGroupMemory" {
+    const a = std.testing.allocator;
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+
+    var ob = try RaftHost.open(a, io, tmp.dir, 1, 1024 * 1024);
+    defer ob.host.deinit();
+    defer ob.recovery.deinit();
+
+    const g: t.GroupId = 77;
+    const voters = [_]t.NodeId{1};
+    const cfg = GroupConfig{
+        .timing = .{ .heartbeat = 1, .election_min = 4, .election_max = 8 },
+        .limits = .{ .metadata_bytes = 256 * 1024, .cached_bytes = 256 * 1024, .peer_inflight_bytes = 256 * 1024, .message_bytes = 4096, .pending_reads = 8 },
+    };
+    try ob.host.addGroup(g, cfg, .{ .incoming = &voters }, null);
+    const rep = ob.host.groups.get(g).?;
+
+    // Populate 320 cached entries (> 256 stack batch size) and evict through 300.
+    for (1..321) |idx| {
+        const b = try t.Buffer.copy(a, "payload");
+        try rep.entries.put(a, @intCast(idx), .{
+            .index = @intCast(idx),
+            .term = 1,
+            .kind = .command,
+            .payload = b,
+        });
+    }
+    try std.testing.expectEqual(@as(usize, 320), rep.entries.count());
+    ob.host.evictEntriesThrough(rep, 300);
+    try std.testing.expectEqual(@as(usize, 20), rep.entries.count());
+    try std.testing.expect(rep.entries.get(300) == null);
+    try std.testing.expect(rep.entries.get(301) != null);
+
+    // `detachGroupMemory` removes group from RAM infallibly with zero leaks.
+    try std.testing.expect(ob.host.detachGroupMemory(g));
+    try std.testing.expect(!ob.host.detachGroupMemory(g));
+    try std.testing.expect(!ob.host.groups.contains(g));
 }

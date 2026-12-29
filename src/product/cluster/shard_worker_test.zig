@@ -2296,7 +2296,7 @@ test "ZS-471: online dense-vector compaction merges small deltas while leaving l
     }
 
     try std.testing.expect(w.indexer.current.native().livePartCount() >= 5);
-    w.compactPartsOnline();
+    try w.compactPartsOnline();
     try std.testing.expectEqual(@as(usize, 1), w.indexer.current.native().livePartCount());
     try std.testing.expectEqual(@as(usize, 1), w.indexer.current.native().hnswPartCount());
     const base_part_id = w.indexer.current.native().parts.?.items[0].id;
@@ -2337,7 +2337,7 @@ test "ZS-471: online dense-vector compaction merges small deltas while leaving l
 
     // 3. Run online compaction: MUST merge ONLY the 4 delta parts into 1 while keeping
     //    the 1,100-doc HNSW base part ID 100% untouched (0 HNSW rebuild!), leaving 2 parts.
-    w.compactPartsOnline();
+    try w.compactPartsOnline();
     try std.testing.expectEqual(@as(usize, 2), w.indexer.current.native().livePartCount());
     try std.testing.expect(w.indexer.current.native().hasPart(base_part_id));
     try std.testing.expect(!w.indexer.current.native().needsCompactionForSchema(sschema, false));
@@ -2378,7 +2378,7 @@ test "ZS-471: online dense-vector compaction merges small deltas while leaving l
     }
     try std.testing.expectEqual(@as(usize, 6), w.indexer.current.native().livePartCount());
     try std.testing.expect(w.needsOnlineCompaction());
-    w.compactPartsOnline();
+    try w.compactPartsOnline();
     try std.testing.expectEqual(@as(usize, 1), w.indexer.current.native().livePartCount());
     try std.testing.expect(!w.needsOnlineCompaction());
     try std.testing.expectEqual(@as(u64, 1500), w.indexer.current.statistics().documents);
