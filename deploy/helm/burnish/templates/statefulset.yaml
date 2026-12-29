@@ -1,0 +1,110 @@
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: {{ include "burnish.fullname" . }}
+  labels:
+    {{- include "burnish.labels" . | nindent 4 }}
+spec:
+  serviceName: {{ include "burnish.fullname" . }}-headless
+  replicas: {{ .Values.replicaCount }}
+  # Parallel boot is required so initial 3-voter Meta-Raft quorums form without waiting on sequential readiness.
+  podManagementPolicy: Parallel
+  updateStrategy:
+    type: RollingUpdate
+  selector:
+    matchLabels:
+      {{- include "burnish.selectorLabels" . | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "burnish.selectorLabels" . | nindent 8 }}
+    spec:
+      terminationGracePeriodSeconds: 30
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        fsGroup: 65532
+      containers:
+        - name: burnish
+          image: "{{ .Values.image.repository }}:{{ .Values.image.tag }}"
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          args: ["serve", "/etc/burnish/burnish.yaml"]
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          {{- if or .Values.security.adminPasswordSecret .Values.encryptionAtRest.enabled }}
+          env:
+            {{- if .Values.security.adminPasswordSecret }}
+            - name: BURNISH_ADMIN_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.security.adminPasswordSecret }}
+                  key: {{ .Values.security.adminPasswordKey }}
+            {{- end }}
+            {{- if .Values.encryptionAtRest.enabled }}
+            - name: BURNISH_ENCRYPTION_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: {{ required "encryptionAtRest.secretName is required when encryptionAtRest.enabled=true" .Values.encryptionAtRest.secretName }}
+                  key: {{ .Values.encryptionAtRest.secretKey }}
+            {{- end }}
+          {{- end }}
+          ports:
+            - name: native
+              containerPort: {{ .Values.ports.native }}
+            - name: peer
+              containerPort: {{ .Values.ports.peer }}
+            - name: metrics
+              containerPort: {{ .Values.ports.metrics }}
+          livenessProbe:
+            httpGet:
+              path: /livez
+              port: metrics
+            initialDelaySeconds: 5
+            periodSeconds: 10
+            failureThreshold: 3
+          readinessProbe:
+            httpGet:
+              path: /readyz
+              port: metrics
+            initialDelaySeconds: 3
+            periodSeconds: 5
+            failureThreshold: 2
+          lifecycle:
+            preStop:
+              exec:
+                command: ["/bin/sh", "-c", "sleep 2"]
+          resources:
+            {{- toYaml .Values.podResources | nindent 12 }}
+          volumeMounts:
+            - name: data
+              mountPath: /var/lib/burnish
+            - name: config
+              mountPath: /etc/burnish/burnish.yaml
+              subPath: burnish.yaml
+              readOnly: true
+            - name: tls
+              mountPath: /etc/burnish/tls
+              readOnly: true
+      volumes:
+        - name: config
+          configMap:
+            name: {{ include "burnish.fullname" . }}-config
+        - name: tls
+          secret:
+            secretName: {{ .Values.tls.secretName }}
+            defaultMode: 0440
+  volumeClaimTemplates:
+    - metadata:
+        name: data
+      spec:
+        accessModes: ["ReadWriteOnce"]
+        {{- if .Values.persistence.storageClassName }}
+        storageClassName: {{ .Values.persistence.storageClassName | quote }}
+        {{- end }}
+        resources:
+          requests:
+            storage: {{ .Values.persistence.size }}

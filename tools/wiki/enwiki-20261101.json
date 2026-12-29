@@ -1,0 +1,48 @@
+{
+  "wiki": "enwiki",
+  "date": "20261101",
+  "files": [
+    {
+      "name": "enwiki-20261101-pages-articles-multistream1.xml-p1p41242.bz2",
+      "url": "https://dumps.wikimedia.org/enwiki/20261101/enwiki-20261101-pages-articles-multistream1.xml-p1p41242.bz2",
+      "bytes": 300985503,
+      "sha1": "d6664fd884517e646792e36a6ef98ee3482199f8",
+      "path": "enwiki-20261101-pages-articles-multistream1.xml-p1p41242.bz2"
+    },
+    {
+      "name": "enwiki-20261101-pages-articles-multistream2.xml-p41243p151573.bz2",
+      "url": "https://dumps.wikimedia.org/enwiki/20261101/enwiki-20261101-pages-articles-multistream2.xml-p41243p151573.bz2",
+      "bytes": 408213432,
+      "sha1": "a9a964eaccd1f091cb4776c4ec795d137f689bb8",
+      "path": "enwiki-20261101-pages-articles-multistream2.xml-p41243p151573.bz2"
+    },
+    {
+      "name": "enwiki-20261101-pages-articles-multistream3.xml-p151574p311329.bz2",
+      "url": "https://dumps.wikimedia.org/enwiki/20261101/enwiki-20261101-pages-articles-multistream3.xml-p151574p311329.bz2",
+      "bytes": 437467668,
+      "sha1": "e96ac6efe0535a42d14a1733b47cf3effc788839",
+      "path": "enwiki-20261101-pages-articles-multistream3.xml-p151574p311329.bz2"
+    },
+    {
+      "name": "enwiki-20261101-category.sql.gz",
+      "path": "enwiki-20261101-category.sql.gz",
+      "url": "https://dumps.wikimedia.org/enwiki/20261101/enwiki-20261101-category.sql.gz",
+      "bytes": 35130311,
+      "sha1": "4171324b173a1518ed4d8f05924781e36f301bd5",
+      "format": "category-sql"
+    }
+  ],
+  "articles": null,
+  "roots": [
+    "Anarchism",
+    "Science",
+    "Ancient Egypt",
+    "Music",
+    "Mathematics",
+    "Earth",
+    "Computer science",
+    "Cell (biology)"
+  ],
+  "required_free_bytes": 8589934592,
+  "max_page_bytes": 16777216
+}

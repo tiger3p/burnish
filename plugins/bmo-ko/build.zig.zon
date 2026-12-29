@@ -1,0 +1,18 @@
+.{
+    .name = .burnish_bmo_ko_plugin,
+    .version = "0.1.0",
+    .fingerprint = 0xc145771ea392cc7e,
+    .minimum_zig_version = "0.17.1",
+    .dependencies = .{
+        .bmo_ko = .{
+            .url = "git+https://github.com/tiger3p/bmo-ko#09562b559eafc31122c35fc632a1fe7dc5de3287",
+            .hash = "bmo_ko-0.1.8-BbIqQN23AAC8P6_rCjE3v8jcwTdE_c67iuHPE793i13x",
+        },
+    },
+    .paths = .{
+        "build.zig",
+        "build.zig.zon",
+        "src",
+        "README.md",
+    },
+}

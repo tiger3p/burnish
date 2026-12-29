@@ -1,0 +1,72 @@
+{{- $full := include "burnish.fullname" . -}}
+{{- $ns := .Release.Namespace -}}
+{{- $cd := .Values.clusterDomain -}}
+{{- $replicas := int .Values.replicaCount -}}
+{{- if .Values.httpGateway.enabled }}
+{{- $_ := required "security.gatewayTokenSha256 is required when httpGateway.enabled=true" .Values.security.gatewayTokenSha256 }}
+{{- $_ := required "security.gatewayCredentialSecret is required when httpGateway.enabled=true" .Values.security.gatewayCredentialSecret }}
+{{- end }}
+{{- if .Values.encryptionAtRest.enabled }}
+{{- $_ := required "encryptionAtRest.secretName is required when encryptionAtRest.enabled=true" .Values.encryptionAtRest.secretName }}
+{{- end }}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ $full }}-config
+  labels:
+    {{- include "burnish.labels" . | nindent 4 }}
+data:
+  burnish.yaml: |
+    # Shared infrastructure-only config for all StatefulSet pods.
+    # `node.id: auto` maps `<pod>-0 -> 1`, `<pod>-1 -> 2`, `<pod>-2 -> 3` from HOSTNAME,
+    # and `cluster.seeds` automatically skips self and derives peer node IDs.
+    cluster:
+      name: {{ .Values.clusterName | quote }}
+      seeds:
+        {{- range $ord := until $replicas }}
+        - "{{ $full }}-{{ $ord }}.{{ $full }}-headless.{{ $ns }}.svc.{{ $cd }}:{{ $.Values.ports.peer }}"
+        {{- end }}
+
+    node:
+      id: auto
+      data_dir: /var/lib/burnish/data
+
+    network:
+      native: "0.0.0.0:{{ .Values.ports.native }}"
+      peer: "0.0.0.0:{{ .Values.ports.peer }}"
+      metrics: "0.0.0.0:{{ .Values.ports.metrics }}"
+      {{- with .Values.network.ingress }}
+      ingress:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+
+    resources:
+      cpu_workers: {{ int .Values.resources.cpuWorkers }}
+      memory_limit: {{ .Values.resources.memoryLimit | quote }}
+      disk_limit: {{ .Values.resources.diskLimit | quote }}
+      wal_segment_size: {{ .Values.resources.walSegmentSize | quote }}
+      shutdown_ms: {{ int64 .Values.resources.shutdownMs }}
+
+    security:
+      enabled: {{ .Values.security.enabled }}
+      tls:
+        cert: "/etc/burnish/tls/{{ .Values.tls.certFile }}"
+        key: "/etc/burnish/tls/{{ .Values.tls.keyFile }}"
+        ca: "/etc/burnish/tls/{{ .Values.tls.caFile }}"
+        certificate_bytes: 64Ki
+      {{- if .Values.security.gatewayTokenSha256 }}
+      credentials:
+        - client: {{ .Values.security.gatewayClientId | quote }}
+          management: true
+          token_sha256: {{ .Values.security.gatewayTokenSha256 | quote }}
+          permissions:
+            read: true
+            write: true
+            admin: true
+      {{- end }}
+      encryption_cipher: {{ .Values.encryptionAtRest.cipher | quote }}
+
+    logging:
+      slow_query_ms: {{ int64 .Values.logging.slowQueryMs }}
+      slow_write_ms: {{ int64 .Values.logging.slowWriteMs }}
+      redact_sensitive: {{ .Values.logging.redactSensitive }}

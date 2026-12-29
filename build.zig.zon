@@ -1,0 +1,33 @@
+.{
+    .fingerprint = 0x823c1eaf44b7ef89,
+    .name = .burnish,
+    .version = "0.1.0",
+    .dependencies = .{
+        .wimble = .{
+            .url = "git+https://github.com/tiger3p/wimble#3132fa6d3b37d8bc5964185e2ead8884f3e8b97b",
+            .hash = "wimble-0.1.0-EjJja1IkdQDDlG3gIkY2K5pAEZWtj7yFVw02rNmRs-FD",
+        },
+        .zstd = .{
+            .url = "https://github.com/facebook/zstd/releases/download/v1.5.7/zstd-1.5.7.tar.gz",
+            .hash = "N-V-__8AAPZ7fwBg4JoCzM_0o2A8wxH2hsUUeiU1iuZv53L5",
+            .lazy = true,
+        },
+    },
+    .minimum_zig_version = "0.17.1",
+    .paths = .{
+        "build.zig",
+        "build.zig.zon",
+        "mise.toml",
+        "README.md",
+        "LICENSE",
+        "LICENSING.md",
+        "LICENSES",
+        "THIRD_PARTY_NOTICES.md",
+        "assets/brand",
+        "docs",
+        "include",
+        "src",
+        "testdata",
+        "tools",
+    },
+}

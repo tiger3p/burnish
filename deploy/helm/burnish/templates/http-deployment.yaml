@@ -1,0 +1,145 @@
+{{- if .Values.httpGateway.enabled }}
+{{- $full := include "burnish.fullname" . -}}
+{{- $ns := .Release.Namespace -}}
+{{- $cd := .Values.clusterDomain -}}
+{{- $replicas := int .Values.replicaCount -}}
+{{- $gwReplicas := int .Values.httpGateway.replicas -}}
+{{- $credSecret := required "security.gatewayCredentialSecret is required when httpGateway.enabled=true" .Values.security.gatewayCredentialSecret -}}
+{{- $_ := required "security.gatewayTokenSha256 is required when httpGateway.enabled=true" .Values.security.gatewayTokenSha256 -}}
+{{- $sessionSecret := .Values.httpGateway.sessionSecretName -}}
+{{- if gt $gwReplicas 1 }}
+{{- $sessionSecret = required "httpGateway.sessionSecretName is required when httpGateway.replicas > 1 so replicas share the HMAC session key" .Values.httpGateway.sessionSecretName -}}
+{{- end }}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ $full }}-http
+  labels:
+    {{- include "burnish.labels" . | nindent 4 }}
+spec:
+  replicas: {{ .Values.httpGateway.replicas }}
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: {{ include "burnish.name" . }}
+      app.kubernetes.io/instance: {{ .Release.Name }}
+      app.kubernetes.io/component: http-gateway
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: {{ include "burnish.name" . }}
+        app.kubernetes.io/instance: {{ .Release.Name }}
+        app.kubernetes.io/component: http-gateway
+    spec:
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        fsGroup: 65532
+      containers:
+        - name: burnish-http
+          image: "{{ .Values.image.repository }}:{{ .Values.image.tag }}"
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          command: ["/usr/local/bin/burnish-http"]
+          args:
+            - "--listen"
+            - "0.0.0.0:{{ .Values.ports.http }}"
+            {{- range $ord := until $replicas }}
+            - "--endpoint"
+            - "{{ $full }}-{{ $ord }}.{{ $full }}-headless.{{ $ns }}.svc.{{ $cd }}:{{ $.Values.ports.native }}"
+            {{- end }}
+            - "--trust"
+            - "/etc/burnish/tls/{{ .Values.tls.caFile }}"
+            - "--credential-file"
+            - "/etc/burnish/secret/{{ .Values.security.gatewayCredentialKey }}"
+            {{- if .Values.security.gatewayClientId }}
+            - "--expected-client"
+            - {{ .Values.security.gatewayClientId | quote }}
+            {{- end }}
+            {{- if .Values.httpGateway.requireAuth }}
+            - "--require-auth"
+            {{- end }}
+            {{- if $sessionSecret }}
+            - "--session-secret-file"
+            - "/etc/burnish/session/{{ .Values.httpGateway.sessionSecretKey }}"
+            {{- end }}
+            {{- if .Values.httpGateway.consoleDir }}
+            - "--console-dir"
+            - {{ .Values.httpGateway.consoleDir | quote }}
+            {{- end }}
+            - "--cluster-metrics"
+            - "{{ $full }}-0.{{ $full }}-headless.{{ $ns }}.svc.{{ $cd }}:{{ .Values.ports.metrics }}"
+            - "--workers"
+            - {{ int .Values.httpGateway.workers | quote }}
+            {{- if .Values.httpGateway.inputLimitBytes }}
+            - "--input-limit-bytes"
+            - {{ int64 .Values.httpGateway.inputLimitBytes | quote }}
+            {{- end }}
+            {{- if .Values.httpGateway.responseBytes }}
+            - "--response-bytes"
+            - {{ int64 .Values.httpGateway.responseBytes | quote }}
+            {{- end }}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          ports:
+            - name: http
+              containerPort: {{ .Values.ports.http }}
+          livenessProbe:
+            httpGet:
+              path: /livez
+              port: http
+            initialDelaySeconds: 3
+            periodSeconds: 10
+          readinessProbe:
+            httpGet:
+              path: /readyz
+              port: http
+            initialDelaySeconds: 3
+            periodSeconds: 5
+          volumeMounts:
+            - name: tls
+              mountPath: /etc/burnish/tls
+              readOnly: true
+            - name: cred
+              mountPath: /etc/burnish/secret
+              readOnly: true
+            {{- if $sessionSecret }}
+            - name: session-secret
+              mountPath: /etc/burnish/session
+              readOnly: true
+            {{- end }}
+      volumes:
+        - name: tls
+          secret:
+            secretName: {{ .Values.tls.secretName }}
+            defaultMode: 0440
+        - name: cred
+          secret:
+            secretName: {{ $credSecret }}
+            defaultMode: 0440
+        {{- if $sessionSecret }}
+        - name: session-secret
+          secret:
+            secretName: {{ $sessionSecret }}
+            defaultMode: 0440
+        {{- end }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $full }}-http
+  labels:
+    {{- include "burnish.labels" . | nindent 4 }}
+spec:
+  type: ClusterIP
+  selector:
+    app.kubernetes.io/name: {{ include "burnish.name" . }}
+    app.kubernetes.io/instance: {{ .Release.Name }}
+    app.kubernetes.io/component: http-gateway
+  ports:
+    - name: http
+      port: {{ .Values.ports.http }}
+      targetPort: http
+{{- end }}

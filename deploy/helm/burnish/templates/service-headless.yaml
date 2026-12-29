@@ -1,0 +1,21 @@
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "burnish.fullname" . }}-headless
+  labels:
+    {{- include "burnish.labels" . | nindent 4 }}
+spec:
+  clusterIP: None
+  publishNotReadyAddresses: true
+  selector:
+    {{- include "burnish.selectorLabels" . | nindent 4 }}
+  ports:
+    - name: native
+      port: {{ .Values.ports.native }}
+      targetPort: native
+    - name: peer
+      port: {{ .Values.ports.peer }}
+      targetPort: peer
+    - name: metrics
+      port: {{ .Values.ports.metrics }}
+      targetPort: metrics

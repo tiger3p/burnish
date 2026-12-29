@@ -1,0 +1,19 @@
+Burnish & Wimble Dual License Notice
+
+Required Notice: Copyright (c) 2026 Burnish / Wimble Authors
+Licensor Line of Business: distributed search, multi-hop relational join, and vector database engines and managed database services.
+
+This repository is dual-licensed by architectural boundary:
+
+1. MIT License (Open Source — see LICENSES/MIT.txt):
+   - Wimble embedded single-shard search/compression/vector core (`src/core/`, `src/lib.zig`)
+   - Shared runtime, wire protocol, network transport, native Zig SDK, C ABI library,
+     public C headers, and language bindings (`src/runtime/`, `src/protocol/`, `src/net/`,
+     `src/sdk/`, `src/client.zig`, `src/c_client/`, `include/`, `bindings/`, `examples/embedded/`)
+
+2. PolyForm Shield License 1.0.0 (Source-Available — see LICENSES/PolyForm-Shield-1.0.0.txt):
+   - Burnish distributed Multi-Raft server, CLI, HTTP REST/JSON gateway, and Admin Console
+     (`src/product/`, `src/cli/`, `src/http_gateway/`, `ui/`)
+
+See LICENSING.md for the plain-English summary, exact directory scope, and Licensor Line of
+Business, and THIRD_PARTY_NOTICES.md for bundled and linked third-party licenses.

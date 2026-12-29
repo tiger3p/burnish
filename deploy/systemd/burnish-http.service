@@ -1,0 +1,30 @@
+[Unit]
+Description=Burnish Stateless HTTP/JSON Gateway
+Documentation=https://github.com/tiger3p/burnish
+After=network-online.target burnish.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=burnish
+Group=burnish
+EnvironmentFile=-/etc/default/burnish-http
+ExecStart=/usr/local/bin/burnish-http /etc/burnish/http-gateway.json --console-dir /usr/share/burnish/console --require-auth
+ExecReload=/bin/kill -HUP $MAINPID
+Restart=on-failure
+RestartSec=2s
+TimeoutStopSec=15s
+KillSignal=SIGTERM
+
+# Resource & security hardening
+LimitNOFILE=65536
+LimitCORE=0
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectHome=yes
+ProtectSystem=strict
+LogsDirectory=burnish
+LogsDirectoryMode=0750
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,97 @@
+{
+  "directory": ".work/service-example",
+  "journal": {
+    "identity": {
+      "domain": [3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3],
+      "node": 19
+    },
+    "wal_segment_bytes": 16777216,
+    "wal_disk_bytes": 67108864,
+    "artifact_disk_bytes": 67108864
+  },
+  "sources": [
+    {
+      "scope": 71,
+      "node": 19,
+      "kind": "menu",
+      "range": {
+        "first": 0,
+        "last": 18446744073709551615
+      },
+      "fields": [
+        {
+          "name": "title",
+          "type": "text"
+        },
+        {
+          "name": "price",
+          "type": "u64"
+        }
+      ],
+      "references": [
+        {
+          "name": "brand",
+          "target_kind": "brand"
+        }
+      ]
+    }
+  ],
+  "credentials": [
+    {
+      "client": "local-example",
+      "token_sha256": [
+        81, 114, 58, 23, 210, 41, 149, 112,
+        55, 129, 44, 168, 150, 66, 56, 58,
+        80, 253, 191, 91, 60, 255, 252, 23,
+        195, 197, 241, 24, 16, 135, 77, 229
+      ]
+    }
+  ],
+  "shutdown_ns": 5000000000,
+  "cpu_workers": 1,
+  "data_heap_bytes": 67108864,
+  "control_heap_bytes": 67108864,
+  "native_heap_bytes": 134217728,
+  "disk_limit_bytes": 402653184,
+  "disk_warn_percent": 85,
+  "disk_flood_percent": 92,
+  "ingress": {
+    "listen": {
+      "ip4": {
+        "bytes": [127, 0, 0, 1],
+        "port": 18942
+      }
+    },
+    "connections": 2,
+    "call_budget": 4,
+    "frame_bytes": 16384,
+    "input_bytes": 65536,
+    "response_bytes": 8192,
+    "handshake_ns": 5000000000,
+    "drain_ns": 5000000000,
+    "certificate": "testdata/client-tls/localhost.pem",
+    "private_key": "testdata/client-tls/localhost-key.pem",
+    "certificate_bytes": 65536
+  },
+  "host_resources": {
+    "limits": {
+      "memory_bytes": 1073741824,
+      "disk_bytes": 1073741824,
+      "outside_memory_bytes": 134217728,
+      "outside_disk_bytes": 268435456
+    },
+    "processes": [
+      {
+        "domain": [3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3],
+        "node": 19,
+        "accounted_memory_bytes": 268435456,
+        "disk_bytes": 402653184,
+        "heap_bytes": 268435456,
+        "data_heap_bytes": 67108864,
+        "control_heap_bytes": 67108864,
+        "native_heap_bytes": 134217728,
+        "cpu_workers": 1
+      }
+    ]
+  }
+}

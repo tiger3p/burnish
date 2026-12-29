@@ -1,0 +1,47 @@
+# Shared infrastructure-only node config for 3-node Docker Compose cluster.
+# Identical across burnish-1..3; each container overrides ONLY `BURNISH_NODE_ID`.
+# Collections, shards, users, roles, and API keys are managed at runtime via
+# Admin Console (`http://127.0.0.1:8080/`) or `/v1/collections` & `/v1/security/*`.
+
+cluster:
+  name: burnish-compose
+  seeds:
+    - "1=burnish-1:9101"
+    - "2=burnish-2:9101"
+    - "3=burnish-3:9101"
+
+node:
+  id: 1
+  data_dir: /var/lib/burnish/data
+
+network:
+  native: "0.0.0.0:9000"
+  peer: "0.0.0.0:9101"
+  metrics: "0.0.0.0:9100"
+
+resources:
+  cpu_workers: 2
+  memory_limit: 512Mi
+  disk_limit: 2Gi
+
+security:
+  enabled: true
+  tls:
+    cert: /certs/node.pem
+    key: /certs/node-key.pem
+    ca: /certs/ca.pem
+  # Internal container-network service link for burnish-http (external HTTP clients
+  # still authenticate via Meta-Raft IAM login cookie or Scoped API Key).
+  credentials:
+    - client: burnish-http
+      management: true
+      token: compose-gateway-service-token
+      permissions:
+        read: true
+        write: true
+        admin: true
+
+logging:
+  slow_query_ms: 500
+  slow_write_ms: 500
+  redact_sensitive: true

@@ -1,0 +1,695 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Burnish Playground</title>
+<style>
+:root{--bg:#0d1117;--panel:#161b22;--border:#30363d;--text:#e6edf3;--muted:#8b949e;--accent:#58a6ff;--ok:#3fb950;--warn:#d29922;--err:#f85149;--code:#0b0f14}
+*{box-sizing:border-box}
+body{margin:0;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;background:var(--bg);color:var(--text);font-size:14px;line-height:1.45}
+header{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:12px;padding:12px 20px;background:var(--panel);border-bottom:1px solid var(--border)}
+.brand{display:flex;align-items:center;gap:10px;font-weight:700;font-size:16px}
+.pill{display:inline-flex;align-items:center;gap:6px;padding:3px 10px;border-radius:999px;font-size:12px;font-weight:600;border:1px solid var(--border);background:var(--code)}
+.pill.ok{color:var(--ok);border-color:rgba(63,185,80,.4)}
+.pill.err{color:var(--err);border-color:rgba(248,81,73,.4)}
+.pill.warn{color:var(--warn);border-color:rgba(210,153,34,.4)}
+nav{display:flex;gap:6px;padding:10px 20px 0;border-bottom:1px solid var(--border);background:var(--panel)}
+nav button{background:none;border:none;color:var(--muted);padding:8px 14px;cursor:pointer;font-weight:600;border-bottom:2px solid transparent}
+nav button.active{color:var(--text);border-bottom-color:var(--accent)}
+main{max-width:1280px;margin:0 auto;padding:18px 20px}
+section.tab{display:none}
+section.tab.active{display:block}
+.grid{display:grid;grid-template-columns:1fr 1fr;gap:16px}
+@media(max-width:900px){.grid{grid-template-columns:1fr}}
+.card{background:var(--panel);border:1px solid var(--border);border-radius:8px;padding:14px;margin-bottom:14px}
+.card h2{margin:0 0 10px;font-size:14px;color:var(--text);display:flex;justify-content:space-between;align-items:center}
+.row{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-bottom:10px}
+label{font-size:12px;color:var(--muted);display:flex;flex-direction:column;gap:4px}
+input,select,textarea{background:var(--code);color:var(--text);border:1px solid var(--border);border-radius:6px;padding:7px 9px;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:12.5px}
+textarea{width:100%;min-height:220px;resize:vertical}
+button.btn{background:#21262d;color:var(--text);border:1px solid var(--border);border-radius:6px;padding:6px 12px;cursor:pointer;font-size:12.5px;font-weight:600}
+button.btn:hover{border-color:var(--accent)}
+button.btn.primary{background:#1f6feb;border-color:#388bfd;color:#fff}
+button.btn.primary:hover{background:#388bfd}
+button.btn.danger{background:#6e1d1b;border-color:var(--err)}
+pre{margin:0;background:var(--code);border:1px solid var(--border);border-radius:6px;padding:10px;overflow:auto;max-height:420px;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:12px;white-space:pre-wrap;word-break:break-word}
+table{width:100%;border-collapse:collapse;font-size:12.5px}
+th,td{text-align:left;padding:6px 8px;border-bottom:1px solid var(--border);font-family:ui-monospace,SFMono-Regular,Menlo,monospace}
+th{color:var(--muted);font-family:inherit;font-weight:600}
+.bar-wrap{width:100%;height:10px;background:var(--code);border:1px solid var(--border);border-radius:999px;overflow:hidden;margin-top:4px}
+.bar-fill{height:100%;background:var(--accent)}
+.bar-fill.high{background:var(--warn)}
+.bar-fill.crit{background:var(--err)}
+.kpi-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(160px,1fr));gap:10px;margin-bottom:14px}
+.kpi{background:var(--code);border:1px solid var(--border);border-radius:6px;padding:10px}
+.kpi .k{font-size:11px;color:var(--muted);text-transform:uppercase}
+.kpi .v{font-size:18px;font-weight:700;margin-top:4px;font-family:ui-monospace,SFMono-Regular,Menlo,monospace}
+.muted{color:var(--muted);font-size:12px}
+</style>
+</head>
+<body>
+<header>
+  <div class="brand">
+    <span>Burnish Playground</span>
+    <span id="health-pill" class="pill">connecting...</span>
+  </div>
+  <div class="row" style="margin:0">
+    <span id="domain-pill" class="pill">domain: -</span>
+    <label style="flex-direction:row;align-items:center;gap:5px;color:var(--muted)">
+      <input id="auto-refresh" type="checkbox"> Auto-refresh (5s)
+    </label>
+    <button id="refresh-all" class="btn" type="button">Refresh Status</button>
+  </div>
+</header>
+<nav>
+  <button class="active" data-tab="search" type="button">Query &amp; Join</button>
+  <button data-tab="mutate" type="button">Seed &amp; Mutate</button>
+  <button data-tab="observe" type="button">Shards, Raft &amp; Budget</button>
+</nav>
+<main>
+  <section id="tab-search" class="tab active">
+    <div class="grid">
+      <div class="card">
+        <h2>
+          <span>POST /v1/search (JSON DSL)</span>
+          <span id="search-latency" class="pill">latency: -</span>
+        </h2>
+        <div class="row">
+          <button class="btn" data-preset="match_all" type="button">Match All</button>
+          <button class="btn" data-preset="join" type="button">Relation Join</button>
+          <button class="btn" data-preset="paged" type="button">Paged (limit=1)</button>
+          <button class="btn" data-preset="window" type="button">Candidate Window</button>
+        </div>
+        <textarea id="search-body" spellcheck="false"></textarea>
+        <div class="row" style="margin-top:10px;margin-bottom:0">
+          <button id="run-search" class="btn primary" type="button">Run Search</button>
+          <button id="next-page" class="btn" type="button" disabled>Next Page</button>
+          <button id="close-page" class="btn" type="button" disabled>Close Cursor</button>
+          <span id="page-info" class="muted"></span>
+        </div>
+      </div>
+      <div class="card">
+        <h2>
+          <span>Search Result</span>
+          <span id="search-meta" class="pill">hits: -</span>
+        </h2>
+        <div id="hits-table-wrap" style="margin-bottom:10px;overflow-x:auto"></div>
+        <pre id="search-output">Click "Seed Sample Data" in Seed &amp; Mutate, then run a query or join.</pre>
+      </div>
+    </div>
+  </section>
+
+  <section id="tab-mutate" class="tab">
+    <div class="card">
+      <h2>Quickstart One-Click Scenario (Distributed Parent-Child Join)</h2>
+      <div class="row">
+        <button id="btn-seed" class="btn primary" type="button">1. Seed Sample Authors &amp; Articles</button>
+        <button id="btn-mutate-parent" class="btn" type="button">2. Update Parent Author (Ada rating 98 -&gt; 100)</button>
+        <button id="btn-verify-join" class="btn" type="button">3. Run Join Search</button>
+        <span id="quickstart-status" class="muted"></span>
+      </div>
+    </div>
+    <div class="grid">
+      <div class="card">
+        <h2>Entity Mutation (PUT / PATCH / DELETE)</h2>
+        <div class="row">
+          <label>Method
+            <select id="mut-method"><option>PUT</option><option>PATCH</option><option>DELETE</option></select>
+          </label>
+          <label>Kind<input id="mut-kind" value="author" size="12"></label>
+          <label>Key<input id="mut-key" value="ada" size="14"></label>
+        </div>
+        <div class="row">
+          <label>Idempotency-Key (optional)<input id="mut-idemp" placeholder="auto-generated" size="20"></label>
+          <label>If-Match revision (optional)<input id="mut-ifmatch" placeholder="64-hex" size="22"></label>
+          <label style="flex-direction:row;align-items:center;gap:5px;padding-top:16px">
+            <input id="mut-ifnonematch" type="checkbox"> If-None-Match: *
+          </label>
+        </div>
+        <textarea id="mut-body" style="min-height:150px" spellcheck="false">{"fields":{"name":"Ada Lovelace","rating":98}}</textarea>
+        <div class="row" style="margin-top:10px;margin-bottom:0">
+          <button id="run-mut" class="btn primary" type="button">Send Mutation</button>
+          <span id="mut-latency" class="pill">latency: -</span>
+        </div>
+      </div>
+      <div class="card">
+        <h2>
+          <span>Mutation / Bulk Response</span>
+          <span id="mut-badge" class="pill">-</span>
+        </h2>
+        <pre id="mut-output">Ready.</pre>
+      </div>
+    </div>
+  </section>
+
+  <section id="tab-observe" class="tab">
+    <div class="kpi-grid" id="obs-kpis"></div>
+    <div class="grid">
+      <div class="card">
+        <h2>Memory Budgets (Data · Control · Native)</h2>
+        <div id="budget-bars"><p class="muted">Waiting for cluster metrics...</p></div>
+      </div>
+      <div class="card">
+        <h2>Gateway &amp; SDK Statistics (/v1/status + /metrics)</h2>
+        <div id="gw-stats"><p class="muted">Loading...</p></div>
+      </div>
+    </div>
+    <div class="card">
+      <h2>Shards &amp; Raft Leadership (/v1/cluster/metrics)</h2>
+      <div id="shard-table-wrap"><p class="muted">Start burnish-http with --cluster-metrics &lt;ip:port&gt; to inspect live Shard/Raft/Budget metrics.</p></div>
+    </div>
+    <div class="card">
+      <h2>Route Table (/v1/routes)</h2>
+      <div id="routes-table-wrap"><p class="muted">Loading...</p></div>
+    </div>
+  </section>
+</main>
+<script>
+"use strict";
+const $ = (id) => document.getElementById(id);
+const PRESETS = {
+  match_all: {
+    kinds: ["article"],
+    query: "match_all",
+    mode: "fresh",
+    limit: 10
+  },
+  join: {
+    kinds: ["article"],
+    query: {
+      and: [
+        { match: { field: "title", text: "zig" } },
+        {
+          relation: {
+            as: "author",
+            field: "by_author",
+            direction: "outgoing",
+            targets: ["author"],
+            where: { range: { field: "rating", gte: 99, lte: 1000 } }
+          }
+        }
+      ]
+    },
+    include: {
+      author: { field: "by_author", targets: ["author"], limit: 1, source: ["name", "rating"] }
+    },
+    mode: "fresh",
+    limit: 10
+  },
+  paged: {
+    kinds: ["article"],
+    query: "match_all",
+    mode: "fresh",
+    limit: 1,
+    page: { lifetime_ms: 30000 }
+  },
+  window: {
+    kinds: ["article"],
+    retrieve: {
+      size: 16,
+      fuse: { rrf: 60 },
+      branches: [{ lexical: { match: { field: "title", text: "zig" } }, size: 16, weight: 1.0 }]
+    },
+    mode: "fresh",
+    limit: 10
+  }
+};
+
+let pageState = null;
+
+function clearNode(el) { while (el.firstChild) el.removeChild(el.firstChild); }
+
+function makeTable(headers, rows) {
+  const tbl = document.createElement("table");
+  const thead = document.createElement("thead");
+  const hr = document.createElement("tr");
+  for (const h of headers) {
+    const th = document.createElement("th");
+    th.textContent = h;
+    hr.appendChild(th);
+  }
+  thead.appendChild(hr);
+  tbl.appendChild(thead);
+  const tbody = document.createElement("tbody");
+  for (const r of rows) {
+    const tr = document.createElement("tr");
+    for (const c of r) {
+      const td = document.createElement("td");
+      td.textContent = String(c);
+      tr.appendChild(td);
+    }
+    tbody.appendChild(tr);
+  }
+  tbl.appendChild(tbody);
+  return tbl;
+}
+
+function fmtBytes(n) {
+  if (!Number.isFinite(n)) return "-";
+  const units = ["B", "KiB", "MiB", "GiB"];
+  let u = 0, v = n;
+  while (v >= 1024 && u < units.length - 1) { v /= 1024; u++; }
+  return `${v.toFixed(u === 0 ? 0 : 2)} ${units[u]}`;
+}
+
+async function readJsonSafe(resp) {
+  const text = await resp.text();
+  try {
+    const parsed = JSON.parse(text);
+    if (parsed !== null && typeof parsed === "object" && !Array.isArray(parsed)) {
+      return { parsed: true, data: parsed, raw: text };
+    }
+    return { parsed: false, data: { error: "unexpected_json_shape", status: resp.status, value: parsed }, raw: text };
+  } catch {
+    return { parsed: false, data: { error: "non_json_response", status: resp.status, body: text }, raw: text };
+  }
+}
+
+function parsePrometheus(text) {
+  const samples = [];
+  for (const rawLine of text.split("\n")) {
+    const line = rawLine.trim();
+    if (!line || line.startsWith("#")) continue;
+    const nameMatch = /^([a-zA-Z_:][a-zA-Z0-9_:]*)/.exec(line);
+    if (!nameMatch) continue;
+    const name = nameMatch[1];
+    let idx = name.length;
+    const labels = {};
+    if (line[idx] === "{") {
+      idx++;
+      while (idx < line.length && line[idx] !== "}") {
+        while (idx < line.length && (line[idx] === " " || line[idx] === "\t" || line[idx] === ",")) idx++;
+        if (line[idx] === "}") break;
+        const eq = line.indexOf("=", idx);
+        if (eq === -1 || line[eq + 1] !== '"') { idx = -1; break; }
+        const k = line.slice(idx, eq).trim();
+        let j = eq + 2, val = "";
+        while (j < line.length && line[j] !== '"') {
+          if (line[j] === "\\" && j + 1 < line.length) {
+            const nxt = line[j + 1];
+            val += nxt === "n" ? "\n" : nxt;
+            j += 2;
+          } else {
+            val += line[j++];
+          }
+        }
+        if (j >= line.length) { idx = -1; break; }
+        labels[k] = val;
+        idx = j + 1;
+      }
+      if (idx === -1 || line[idx] !== "}") continue;
+      idx++;
+    }
+    const rest = line.slice(idx).trim();
+    if (!/^[+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?$/.test(rest)) continue;
+    samples.push({ name, labels, value: Number(rest) });
+  }
+  return samples;
+}
+
+function findMetric(samples, name, matchLabels) {
+  for (const s of samples) {
+    if (s.name !== name) continue;
+    if (matchLabels) {
+      let ok = true;
+      for (const [k, v] of Object.entries(matchLabels)) {
+        if (s.labels[k] !== v) { ok = false; break; }
+      }
+      if (!ok) continue;
+    }
+    return s.value;
+  }
+  return null;
+}
+
+function renderSearchResult(data, ms, respOk, httpStatus, preserveCursorOnError) {
+  $("search-latency").textContent = `latency: ${ms.toFixed(2)} ms`;
+  const hits = Array.isArray(data.hits) ? data.hits : [];
+  const meta = $("search-meta");
+  meta.className = "pill " + (respOk ? "ok" : "err");
+  meta.textContent = respOk ? `count: ${data.count ?? "-"} | hits: ${hits.length}` : `HTTP ${httpStatus} ${data.error ?? "error"}`;
+  const wrap = $("hits-table-wrap");
+  clearNode(wrap);
+  if (hits.length > 0) {
+    const rows = hits.map((h, i) => [
+      i + 1,
+      h.kind ?? "",
+      h.key ?? h.key_hex ?? "",
+      typeof h.score === "number" ? h.score.toFixed(4) : ""
+    ]);
+    wrap.appendChild(makeTable(["#", "Kind", "Key", "Score"], rows));
+  }
+  $("search-output").textContent = JSON.stringify(data, null, 2);
+  if (!respOk && preserveCursorOnError) return;
+  if (respOk && data.page && data.page.cursor) {
+    pageState = { cursor: data.page.cursor, sequence: (data.page.sequence ?? 1) + 1, size: Math.max(hits.length, 1) };
+    $("next-page").disabled = false;
+    $("close-page").disabled = false;
+    $("page-info").textContent = `cursor active (next seq=${pageState.sequence})`;
+  } else if (respOk && data.closed) {
+    pageState = null;
+    $("next-page").disabled = true;
+    $("close-page").disabled = true;
+    $("page-info").textContent = "cursor closed";
+  } else {
+    pageState = null;
+    $("next-page").disabled = true;
+    $("close-page").disabled = true;
+    $("page-info").textContent = "";
+  }
+}
+
+async function runSearch() {
+  const t0 = performance.now();
+  try {
+    const resp = await fetch("/v1/search", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: $("search-body").value
+    });
+    const { data } = await readJsonSafe(resp);
+    renderSearchResult(data, performance.now() - t0, resp.ok, resp.status, false);
+  } catch (err) {
+    $("search-output").textContent = `Request failed: ${err}`;
+  }
+}
+
+async function runNextPage() {
+  if (!pageState) return;
+  const t0 = performance.now();
+  try {
+    const resp = await fetch("/v1/pages/next", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(pageState)
+    });
+    const { data } = await readJsonSafe(resp);
+    renderSearchResult(data, performance.now() - t0, resp.ok, resp.status, true);
+  } catch (err) {
+    $("search-output").textContent = `Next page failed: ${err}`;
+  }
+}
+
+async function runClosePage() {
+  if (!pageState) return;
+  const t0 = performance.now();
+  try {
+    const resp = await fetch("/v1/pages/close", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ cursor: pageState.cursor })
+    });
+    const { data } = await readJsonSafe(resp);
+    renderSearchResult(data, performance.now() - t0, resp.ok, resp.status, false);
+  } catch (err) {
+    $("search-output").textContent = `Close page failed: ${err}`;
+  }
+}
+
+async function sendMutation() {
+  const method = $("mut-method").value;
+  const kind = encodeURIComponent($("mut-kind").value.trim());
+  const key = encodeURIComponent($("mut-key").value.trim());
+  const headers = {};
+  const idemp = $("mut-idemp").value.trim();
+  const ifm = $("mut-ifmatch").value.trim();
+  if (idemp) headers["Idempotency-Key"] = idemp;
+  if (ifm) headers["If-Match"] = (ifm === "*" || (ifm.startsWith('"') && ifm.endsWith('"'))) ? ifm : `"${ifm}"`;
+  if ($("mut-ifnonematch").checked) headers["If-None-Match"] = "*";
+  const init = { method, headers };
+  if (method !== "DELETE") {
+    headers["Content-Type"] = "application/json";
+    init.body = $("mut-body").value;
+  }
+  const t0 = performance.now();
+  try {
+    const resp = await fetch(`/v1/entities/${kind}/${key}`, init);
+    const { data } = await readJsonSafe(resp);
+    $("mut-latency").textContent = `latency: ${(performance.now() - t0).toFixed(2)} ms`;
+    const badge = $("mut-badge");
+    badge.className = "pill " + (data.outcome_unknown ? "warn" : (resp.ok ? "ok" : "err"));
+    badge.textContent = data.outcome_unknown ? `HTTP ${resp.status} outcome_unknown` : `HTTP ${resp.status} ${data.status ?? data.error ?? ""}`;
+    $("mut-output").textContent = JSON.stringify(data, null, 2);
+    refreshObservability();
+  } catch (err) {
+    $("mut-output").textContent = `Mutation failed: ${err}`;
+  }
+}
+
+async function seedQuickstart() {
+  $("quickstart-status").textContent = "Seeding...";
+  const t0 = performance.now();
+  const payload = {
+    kinds: ["author", "article"],
+    items: [
+      { op: "put", kind: "author", key: "ada", fields: { name: "Ada Lovelace", rating: 98 } },
+      { op: "put", kind: "author", key: "grace", fields: { name: "Grace Hopper", rating: 95 } },
+      { op: "put", kind: "article", key: "art-1", fields: { title: "zig distributed search engine", views: 500 }, references: { by_author: [{ kind: "author", key: "ada" }] } },
+      { op: "put", kind: "article", key: "art-2", fields: { title: "zig multi hop join architecture", views: 350 }, references: { by_author: [{ kind: "author", key: "ada" }] } },
+      { op: "put", kind: "article", key: "art-3", fields: { title: "zig hybrid ann candidate window", views: 200 }, references: { by_author: [{ kind: "author", key: "grace" }] } }
+    ]
+  };
+  try {
+    const resp = await fetch("/v1/bulk", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload)
+    });
+    const { data } = await readJsonSafe(resp);
+    const ms = (performance.now() - t0).toFixed(2);
+    $("mut-latency").textContent = `latency: ${ms} ms`;
+    $("mut-badge").className = "pill " + (data.outcome_unknown ? "warn" : (resp.ok ? "ok" : "err"));
+    $("mut-badge").textContent = data.outcome_unknown ? `HTTP ${resp.status} outcome_unknown` : `HTTP ${resp.status} bulk`;
+    $("mut-output").textContent = JSON.stringify(data, null, 2);
+    $("quickstart-status").textContent = resp.ok ? `Seeded 5 docs in ${ms} ms (Ada rating=98; join >=99 currently matches 0).` : `Seed failed (${resp.status})`;
+    refreshObservability();
+  } catch (err) {
+    $("quickstart-status").textContent = `Seed error: ${err}`;
+  }
+}
+
+async function updateParentAuthor() {
+  $("quickstart-status").textContent = "Patching author/ada...";
+  const t0 = performance.now();
+  try {
+    const resp = await fetch("/v1/entities/author/ada", {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ fields: { rating: 100 } })
+    });
+    const { data } = await readJsonSafe(resp);
+    const ms = (performance.now() - t0).toFixed(2);
+    $("mut-latency").textContent = `latency: ${ms} ms`;
+    $("mut-badge").className = "pill " + (data.outcome_unknown ? "warn" : (resp.ok ? "ok" : "err"));
+    $("mut-badge").textContent = data.outcome_unknown ? `HTTP ${resp.status} outcome_unknown` : `HTTP ${resp.status} ${data.status ?? ""}`;
+    $("mut-output").textContent = JSON.stringify(data, null, 2);
+    $("quickstart-status").textContent = resp.ok ? `Updated author/ada rating=100 in ${ms} ms. Click "3. Run Join Search" to see 2 joined articles!` : `Patch failed (${resp.status})`;
+    refreshObservability();
+  } catch (err) {
+    $("quickstart-status").textContent = `Patch error: ${err}`;
+  }
+}
+
+function addKpi(container, label, value) {
+  const d = document.createElement("div");
+  d.className = "kpi";
+  const k = document.createElement("div");
+  k.className = "k";
+  k.textContent = label;
+  const v = document.createElement("div");
+  v.className = "v";
+  v.textContent = String(value);
+  d.appendChild(k);
+  d.appendChild(v);
+  container.appendChild(d);
+}
+
+async function refreshObservability() {
+  try {
+    const [stResp, rtResp, gwMetResp, clMetResp] = await Promise.all([
+      fetch("/v1/status"),
+      fetch("/v1/routes"),
+      fetch("/metrics"),
+      fetch("/v1/cluster/metrics")
+    ]);
+    const { data: st } = await readJsonSafe(stResp);
+    const hp = $("health-pill");
+    hp.textContent = st.ready ? "ready" : "not ready";
+    hp.className = "pill " + (st.ready ? "ok" : "err");
+    $("domain-pill").textContent = `domain: ${st.domain ? st.domain.slice(0, 12) + "..." : "-"}`;
+
+    const gwText = gwMetResp.ok ? await gwMetResp.text() : "";
+    const gwSamples = parsePrometheus(gwText);
+    const gwWrap = $("gw-stats");
+    clearNode(gwWrap);
+    gwWrap.appendChild(makeTable(["Metric", "Value"], [
+      ["HTTP Requests Total", findMetric(gwSamples, "burnish_http_requests_total") ?? "-"],
+      ["HTTP Errors Total", findMetric(gwSamples, "burnish_http_errors_total") ?? "-"],
+      ["Outcome Unknown Total", findMetric(gwSamples, "burnish_http_outcome_unknown_total") ?? "-"],
+      ["Active Connections", findMetric(gwSamples, "burnish_http_active_connections") ?? "-"],
+      ["SDK Call Capacity", st.call_capacity ?? "-"],
+      ["SDK Frames (sent / recv)", st.sdk ? `${st.sdk.sent_frames} / ${st.sdk.received_frames}` : "-"],
+      ["SDK Heap (used / limit)", st.sdk ? `${fmtBytes(st.sdk.heap_used_bytes)} / ${fmtBytes(st.sdk.heap_limit_bytes)}` : "-"]
+    ]));
+
+    const rtWrap = $("routes-table-wrap");
+    clearNode(rtWrap);
+    if (rtResp.ok) {
+      const { data: rt } = await readJsonSafe(rtResp);
+      const routes = Array.isArray(rt.routes) ? rt.routes : [];
+      if (routes.length === 0) {
+        const p = document.createElement("p");
+        p.className = "muted";
+        p.textContent = "No explicit route entries published yet.";
+        rtWrap.appendChild(p);
+      } else {
+        rtWrap.appendChild(makeTable(
+          ["Kind", "Range", "Owner Node", "Endpoint"],
+          routes.map((r) => [
+            r.kind ?? "",
+            r.first !== undefined && r.last !== undefined ? `${r.first}..${r.last}` : "",
+            r.destination ? r.destination.node : "local",
+            r.destination ? `${r.destination.host}:${r.destination.port}` : "-"
+          ])
+        ));
+      }
+    }
+
+    const kpis = $("obs-kpis");
+    clearNode(kpis);
+    const bars = $("budget-bars");
+    clearNode(bars);
+    const shWrap = $("shard-table-wrap");
+    clearNode(shWrap);
+
+    if (!clMetResp.ok) {
+      const { data: clErr } = await readJsonSafe(clMetResp);
+      addKpi(kpis, "Gateway Ready", st.ready ? "YES" : "NO");
+      addKpi(kpis, "HTTP Requests", findMetric(gwSamples, "burnish_http_requests_total") ?? 0);
+      addKpi(kpis, "Outcome Unknown", findMetric(gwSamples, "burnish_http_outcome_unknown_total") ?? 0);
+      const p = document.createElement("p");
+      p.className = "muted";
+      p.textContent = clMetResp.status === 404
+        ? "Cluster metrics proxy not configured. Pass --cluster-metrics <ip:port> to burnish-http (matching metrics_bind on burnish serve) to inspect Shard, Raft, and Heap Budget telemetry."
+        : `Cluster metrics upstream error (HTTP ${clMetResp.status}: ${clErr.error ?? "unavailable"}). Verify the cluster node metrics_bind listener is reachable.`;
+      bars.appendChild(p);
+      shWrap.appendChild(p.cloneNode(true));
+      return;
+    }
+
+    const clSamples = parsePrometheus(await clMetResp.text());
+    addKpi(kpis, "Cluster Ready", findMetric(clSamples, "burnish_ready") === 1 ? "YES" : "NO");
+    addKpi(kpis, "Live Docs", findMetric(clSamples, "burnish_total_live_docs") ?? 0);
+    addKpi(kpis, "Meta Leader / Epoch", `${findMetric(clSamples, "burnish_meta_leader_id") ?? "-"} / e${findMetric(clSamples, "burnish_topology_epoch") ?? 0}`);
+    addKpi(kpis, "SharedWAL Fsyncs", findMetric(clSamples, "burnish_shared_wal_fsyncs_total") ?? 0);
+    addKpi(kpis, "Budget Denials", findMetric(clSamples, "burnish_budget_denials_total") ?? 0);
+    addKpi(kpis, "Process Max RSS", fmtBytes(findMetric(clSamples, "burnish_process_max_rss_bytes") ?? NaN));
+
+    for (const pool of ["data", "control", "native"]) {
+      const used = findMetric(clSamples, "burnish_heap_used_bytes", { pool }) ?? 0;
+      const peak = findMetric(clSamples, "burnish_heap_peak_bytes", { pool }) ?? 0;
+      const lim = findMetric(clSamples, "burnish_heap_limit_bytes", { pool }) ?? 0;
+      const pct = lim > 0 ? Math.min(100, (used / lim) * 100) : 0;
+      const row = document.createElement("div");
+      row.style.marginBottom = "10px";
+      const lbl = document.createElement("div");
+      lbl.style.display = "flex";
+      lbl.style.justifyContent = "space-between";
+      lbl.style.fontSize = "12px";
+      const left = document.createElement("span");
+      left.textContent = `${pool} pool`;
+      const right = document.createElement("span");
+      right.textContent = `${fmtBytes(used)} / ${fmtBytes(lim)} (${pct.toFixed(1)}%, peak ${fmtBytes(peak)})`;
+      lbl.appendChild(left);
+      lbl.appendChild(right);
+      const wrap = document.createElement("div");
+      wrap.className = "bar-wrap";
+      const fill = document.createElement("div");
+      fill.className = "bar-fill" + (pct >= 90 ? " crit" : pct >= 75 ? " high" : "");
+      fill.style.width = `${pct.toFixed(1)}%`;
+      wrap.appendChild(fill);
+      row.appendChild(lbl);
+      row.appendChild(wrap);
+      bars.appendChild(row);
+    }
+
+    const shardMap = new Map();
+    for (const s of clSamples) {
+      if (!s.name.startsWith("burnish_shard_") || !s.labels.shard) continue;
+      const id = `${s.labels.shard}:${s.labels.kind ?? ""}`;
+      if (!shardMap.has(id)) shardMap.set(id, { shard: s.labels.shard, kind: s.labels.kind ?? "" });
+      shardMap.get(id)[s.name] = s.value;
+    }
+    const shardRows = Array.from(shardMap.values()).map((sh) => [
+      sh.shard,
+      sh.kind,
+      sh.burnish_shard_is_leader === 1 ? "LEADER" : "FOLLOWER",
+      sh.burnish_shard_leader_id ?? "-",
+      sh.burnish_shard_applied_index ?? 0,
+      sh.burnish_shard_live_docs ?? 0,
+      sh.burnish_shard_native_parts ?? 0,
+      sh.burnish_shard_topology_frozen === 1 ? "FROZEN" : "open"
+    ]);
+    if (shardRows.length > 0) {
+      shWrap.appendChild(makeTable(
+        ["Shard", "Kind", "Role", "Leader", "Raft Applied", "Live Docs", "Native Parts", "Topology"],
+        shardRows
+      ));
+    } else {
+      const p = document.createElement("p");
+      p.className = "muted";
+      p.textContent = "No locally mounted shards reported.";
+      shWrap.appendChild(p);
+    }
+  } catch (err) {
+    const hp = $("health-pill");
+    hp.textContent = "unreachable";
+    hp.className = "pill err";
+  }
+}
+
+document.querySelectorAll("nav button").forEach((btn) => {
+  btn.addEventListener("click", () => {
+    document.querySelectorAll("nav button").forEach((b) => b.classList.remove("active"));
+    document.querySelectorAll("section.tab").forEach((s) => s.classList.remove("active"));
+    btn.classList.add("active");
+    $(`tab-${btn.dataset.tab}`).classList.add("active");
+    if (btn.dataset.tab === "observe") refreshObservability();
+  });
+});
+
+document.querySelectorAll("[data-preset]").forEach((btn) => {
+  btn.addEventListener("click", () => {
+    $("search-body").value = JSON.stringify(PRESETS[btn.dataset.preset], null, 2);
+  });
+});
+
+$("run-search").addEventListener("click", runSearch);
+$("next-page").addEventListener("click", runNextPage);
+$("close-page").addEventListener("click", runClosePage);
+$("run-mut").addEventListener("click", sendMutation);
+$("btn-seed").addEventListener("click", seedQuickstart);
+$("btn-mutate-parent").addEventListener("click", updateParentAuthor);
+$("btn-verify-join").addEventListener("click", () => {
+  $("search-body").value = JSON.stringify(PRESETS.join, null, 2);
+  document.querySelector('nav button[data-tab="search"]').click();
+  runSearch();
+});
+$("refresh-all").addEventListener("click", refreshObservability);
+
+let refreshTimer = null;
+$("auto-refresh").addEventListener("change", (e) => {
+  if (e.target.checked) {
+    refreshTimer = setInterval(refreshObservability, 5000);
+  } else if (refreshTimer) {
+    clearInterval(refreshTimer);
+    refreshTimer = null;
+  }
+});
+
+$("search-body").value = JSON.stringify(PRESETS.join, null, 2);
+refreshObservability();
+</script>
+</body>
+</html>

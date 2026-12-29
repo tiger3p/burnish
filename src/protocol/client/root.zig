@@ -1,0 +1,44 @@
+//! Public client schema and framing. Only std and sibling codecs are imported.
+pub const admin_obs = @import("admin_obs.zig");
+pub const iam = @import("iam.zig");
+pub const collection = @import("collection.zig");
+pub const lifecycle = @import("lifecycle.zig");
+pub const backup = @import("backup.zig");
+pub const owner = @import("owner.zig");
+pub const layout = @import("layout.zig");
+pub const membership = @import("membership.zig");
+pub const schema = @import("schema.zig");
+pub const ingestion = @import("ingestion.zig");
+pub const routing = @import("routing.zig");
+pub const control = @import("control.zig");
+pub const stream = @import("stream.zig");
+pub const assembler = @import("assembler.zig");
+pub const negotiation = @import("negotiation.zig");
+pub const methods = @import("methods.zig");
+pub const json = @import("json.zig");
+pub const types = @import("types.zig");
+pub const bytes = @import("bytes.zig");
+pub const frame = @import("frame.zig");
+pub const values = @import("value.zig");
+test {
+    _ = @import("contract_test.zig");
+    _ = @import("canonical_decimal.zig");
+    _ = @import("digest.zig");
+    _ = @import("stream_test.zig");
+    _ = negotiation;
+    _ = methods;
+    _ = admin_obs;
+    _ = iam;
+    _ = collection;
+    _ = lifecycle;
+    _ = backup;
+    _ = layout;
+    _ = assembler;
+    _ = json;
+    _ = frame;
+    _ = values;
+    _ = types.search_inspect;
+    _ = types.search_agg_tree;
+    _ = types.search_nested_hits;
+    _ = types.search_retrieve_ext;
+}

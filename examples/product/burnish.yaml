@@ -1,0 +1,45 @@
+# Burnish node configuration (infrastructure-only; collections are managed at runtime)
+# Run: ./zig-out/bin/burnish serve examples/product/burnish.yaml
+
+cluster:
+  name: local-dev
+  # Multi-node example (same file can be shared across all nodes; self is skipped automatically):
+  # seeds:
+  #   - "1=10.0.1.11:9101"
+  #   - "2=10.0.1.12:9101"
+  #   - "3=10.0.1.13:9101"
+
+node:
+  # Explicit positive integer or `auto` (derives ordinal + 1 from K8s StatefulSet HOSTNAME, fallback 1)
+  id: auto
+  data_dir: .work/burnish-yaml-example
+
+network:
+  native: "127.0.0.1:9000"
+  peer: "127.0.0.1:9101"
+  metrics: "127.0.0.1:9100"
+
+resources:
+  cpu_workers: 4
+  memory_limit: 512Mi
+  disk_limit: 4Gi
+
+security:
+  tls:
+    cert: testdata/client-tls/localhost.pem
+    key: testdata/client-tls/localhost-key.pem
+    # Set `ca` to enable strict mutual TLS for inter-node PeerRpc:
+    # ca: /etc/burnish/tls/ca.crt
+  # Optional break-glass static credentials (supports `token_sha256` 64-hex or `token`):
+  credentials:
+    - client: local-example
+      token: local-example-token
+      permissions:
+        read: true
+        write: true
+        admin: true
+
+logging:
+  slow_query_ms: 500
+  slow_write_ms: 500
+  redact_sensitive: true

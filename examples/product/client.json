@@ -1,0 +1,43 @@
+{
+  "client": {
+    "endpoint": {
+      "host": "127.0.0.1",
+      "port": 18942,
+      "server_name": "localhost"
+    },
+    "trust": {
+      "file": "testdata/client-tls/localhost.pem"
+    },
+    "credential": "local-example-token",
+    "expected_domain": [
+      3,
+      3,
+      3,
+      3,
+      3,
+      3,
+      3,
+      3,
+      3,
+      3,
+      3,
+      3,
+      3,
+      3,
+      3,
+      3
+    ],
+    "expected_client": "local-example",
+    "heap_bytes": 8388608,
+    "active_calls": 8,
+    "frame_bytes": 16384,
+    "worker_count": 1,
+    "stack_bytes": 50331648,
+    "handshake_ns": 5000000000,
+    "drain_ns": 5000000000,
+    "certificate_bytes": 65536
+  },
+  "input_bytes": 262144,
+  "response_bytes": 8192,
+  "deadline_ns": 5000000000
+}

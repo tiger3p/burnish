@@ -1,0 +1,17 @@
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "burnish.fullname" . }}
+  labels:
+    {{- include "burnish.labels" . | nindent 4 }}
+spec:
+  type: ClusterIP
+  selector:
+    {{- include "burnish.selectorLabels" . | nindent 4 }}
+  ports:
+    - name: native
+      port: {{ .Values.ports.native }}
+      targetPort: native
+    - name: metrics
+      port: {{ .Values.ports.metrics }}
+      targetPort: metrics

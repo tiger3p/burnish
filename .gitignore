@@ -1,0 +1,13 @@
+.DS_Store
+.zig-cache/
+zig-out/
+zig-pkg/
+.work/
+ui/node_modules/
+ui/dist/
+ui/tsconfig.tsbuildinfo
+plugins/**/.zig-cache/
+plugins/**/zig-out/
+plugins/**/zig-pkg/
+**/__pycache__/
+tools/performance/embedded-wiki/tantivy/target/

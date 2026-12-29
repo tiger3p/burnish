@@ -1,0 +1,138 @@
+# 3-node Unified Multi-Raft Burnish cluster + stateless `burnish-http` gateway & Admin Console.
+#
+# Quickstart:
+#   BURNISH_ADMIN_PASSWORD='ChangeMe!2026' docker compose up -d --build
+#   curl -s http://127.0.0.1:8080/readyz
+#   # Open http://127.0.0.1:8080/ in your browser and sign in as `admin`
+#   # (If BURNISH_ADMIN_PASSWORD is omitted, check `docker compose logs burnish-1 burnish-2 burnish-3` for the one-time password.)
+services:
+  tls-init:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: ${BURNISH_IMAGE:-burnish:latest}
+    user: "0:0"
+    volumes:
+      - certs:/certs
+    entrypoint: ["/bin/bash", "-euc"]
+    command:
+      - |
+        if [ ! -f /certs/ca.pem ]; then
+          openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -days 365 \
+            -subj "/CN=burnish-compose-ca" \
+            -addext "basicConstraints=critical,CA:TRUE" \
+            -addext "keyUsage=critical,keyCertSign,cRLSign" \
+            -keyout /certs/ca-key.pem -out /certs/ca.pem
+          openssl req -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes \
+            -subj "/CN=burnish-peer" \
+            -addext "subjectAltName=DNS:burnish-1,DNS:burnish-2,DNS:burnish-3,DNS:burnish-http,DNS:localhost,IP:127.0.0.1" \
+            -addext "extendedKeyUsage=serverAuth,clientAuth" \
+            -keyout /certs/node-key.pem -out /certs/node.csr
+          openssl x509 -req -in /certs/node.csr -CA /certs/ca.pem -CAkey /certs/ca-key.pem -CAcreateserial \
+            -days 365 -copy_extensions copyall -out /certs/node.pem
+          rm -f /certs/node.csr /certs/ca-key.pem /certs/ca.srl
+          chown -R 65532:65532 /certs
+          chmod 0600 /certs/node-key.pem
+          chmod 0644 /certs/ca.pem /certs/node.pem
+        fi
+
+  burnish-1:
+    image: ${BURNISH_IMAGE:-burnish:latest}
+    hostname: burnish-1
+    depends_on:
+      tls-init:
+        condition: service_completed_successfully
+    command: ["serve", "/etc/burnish/burnish.yaml"]
+    environment:
+      BURNISH_NODE_ID: "1"
+      BURNISH_ADMIN_PASSWORD: "${BURNISH_ADMIN_PASSWORD:-}"
+    ports:
+      - "19001:9000"
+      - "19101:9100"
+    volumes:
+      - ./deploy/compose/burnish.yaml:/etc/burnish/burnish.yaml:ro
+      - certs:/certs:ro
+      - data-1:/var/lib/burnish
+    stop_grace_period: 30s
+    healthcheck:
+      test: ["CMD", "/bin/bash", "-c", "exec 3<>/dev/tcp/127.0.0.1/9100 && printf 'GET /readyz HTTP/1.0\\r\\n\\r\\n' >&3 && head -n1 <&3 | grep -q '200'"]
+      interval: 3s
+      timeout: 2s
+      retries: 20
+
+  burnish-2:
+    image: ${BURNISH_IMAGE:-burnish:latest}
+    hostname: burnish-2
+    depends_on:
+      tls-init:
+        condition: service_completed_successfully
+    command: ["serve", "/etc/burnish/burnish.yaml"]
+    environment:
+      BURNISH_NODE_ID: "2"
+      BURNISH_ADMIN_PASSWORD: "${BURNISH_ADMIN_PASSWORD:-}"
+    ports:
+      - "19002:9000"
+      - "19102:9100"
+    volumes:
+      - ./deploy/compose/burnish.yaml:/etc/burnish/burnish.yaml:ro
+      - certs:/certs:ro
+      - data-2:/var/lib/burnish
+    stop_grace_period: 30s
+    healthcheck:
+      test: ["CMD", "/bin/bash", "-c", "exec 3<>/dev/tcp/127.0.0.1/9100 && printf 'GET /readyz HTTP/1.0\\r\\n\\r\\n' >&3 && head -n1 <&3 | grep -q '200'"]
+      interval: 3s
+      timeout: 2s
+      retries: 20
+
+  burnish-3:
+    image: ${BURNISH_IMAGE:-burnish:latest}
+    hostname: burnish-3
+    depends_on:
+      tls-init:
+        condition: service_completed_successfully
+    command: ["serve", "/etc/burnish/burnish.yaml"]
+    environment:
+      BURNISH_NODE_ID: "3"
+      BURNISH_ADMIN_PASSWORD: "${BURNISH_ADMIN_PASSWORD:-}"
+    ports:
+      - "19003:9000"
+      - "19103:9100"
+    volumes:
+      - ./deploy/compose/burnish.yaml:/etc/burnish/burnish.yaml:ro
+      - certs:/certs:ro
+      - data-3:/var/lib/burnish
+    stop_grace_period: 30s
+    healthcheck:
+      test: ["CMD", "/bin/bash", "-c", "exec 3<>/dev/tcp/127.0.0.1/9100 && printf 'GET /readyz HTTP/1.0\\r\\n\\r\\n' >&3 && head -n1 <&3 | grep -q '200'"]
+      interval: 3s
+      timeout: 2s
+      retries: 20
+
+  burnish-http:
+    image: ${BURNISH_IMAGE:-burnish:latest}
+    hostname: burnish-http
+    command: ["http", "/etc/burnish/http-gateway.json"]
+    depends_on:
+      burnish-1:
+        condition: service_healthy
+      burnish-2:
+        condition: service_healthy
+      burnish-3:
+        condition: service_healthy
+    ports:
+      - "${BURNISH_HTTP_PORT:-8080}:8080"
+    volumes:
+      - ./deploy/compose/http-gateway.json:/etc/burnish/http-gateway.json:ro
+      - certs:/certs:ro
+    stop_grace_period: 15s
+    healthcheck:
+      test: ["CMD", "/bin/bash", "-c", "exec 3<>/dev/tcp/127.0.0.1/8080 && printf 'GET /readyz HTTP/1.0\\r\\n\\r\\n' >&3 && head -n1 <&3 | grep -q '200'"]
+      interval: 3s
+      timeout: 2s
+      retries: 10
+
+volumes:
+  certs:
+  data-1:
+  data-2:
+  data-3:

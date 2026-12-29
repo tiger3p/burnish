@@ -1,0 +1,74 @@
+{
+  "directory": ".work/quickstart-node",
+  "journal": {
+    "identity": {
+      "domain": [3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3],
+      "node": 1
+    },
+    "wal_segment_bytes": 16777216
+  },
+  "peer_listen": {
+    "ip4": { "bytes": [127, 0, 0, 1], "port": 18943 }
+  },
+  "metrics_bind": {
+    "ip4": { "bytes": [127, 0, 0, 1], "port": 19100 }
+  },
+  "sources": [
+    {
+      "scope": 101,
+      "node": 1,
+      "kind": "author",
+      "range": { "first": 0, "last": 18446744073709551615 },
+      "fields": [
+        { "name": "name", "type": "text", "indexed": true, "stored": true },
+        { "name": "rating", "type": "u64", "indexed": true, "stored": true, "fast": true }
+      ]
+    },
+    {
+      "scope": 201,
+      "node": 1,
+      "kind": "article",
+      "range": { "first": 0, "last": 18446744073709551615 },
+      "fields": [
+        { "name": "title", "type": "text", "indexed": true, "stored": true },
+        { "name": "views", "type": "u64", "indexed": true, "stored": true, "fast": true }
+      ],
+      "references": [
+        { "name": "by_author", "target_kind": "author" }
+      ]
+    }
+  ],
+  "credentials": [
+    {
+      "client": "local-example",
+      "token_sha256": [
+        81, 114, 58, 23, 210, 41, 149, 112,
+        55, 129, 44, 168, 150, 66, 56, 58,
+        80, 253, 191, 91, 60, 255, 252, 23,
+        195, 197, 241, 24, 16, 135, 77, 229
+      ]
+    }
+  ],
+  "cpu_workers": 4,
+  "data_heap_bytes": 67108864,
+  "control_heap_bytes": 33554432,
+  "native_heap_bytes": 67108864,
+  "body_part_bytes": 16777216,
+  "checkpoint_wal_bytes": 67108864,
+  "shutdown_ns": 5000000000,
+  "ingress": {
+    "listen": {
+      "ip4": { "bytes": [127, 0, 0, 1], "port": 18942 }
+    },
+    "connections": 16,
+    "call_budget": 32,
+    "frame_bytes": 65536,
+    "input_bytes": 524288,
+    "response_bytes": 524288,
+    "handshake_ns": 5000000000,
+    "drain_ns": 5000000000,
+    "certificate": "testdata/client-tls/localhost.pem",
+    "private_key": "testdata/client-tls/localhost-key.pem",
+    "certificate_bytes": 65536
+  }
+}

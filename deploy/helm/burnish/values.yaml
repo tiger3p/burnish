@@ -1,0 +1,89 @@
+replicaCount: 3
+
+image:
+  repository: ghcr.io/tiger3p/burnish
+  tag: "0.1.0"
+  pullPolicy: IfNotPresent
+
+clusterName: burnish
+clusterDomain: cluster.local
+
+ports:
+  native: 9000
+  metrics: 9100
+  peer: 9101
+  http: 8080
+
+# Optional ingress overrides; omit to let burnish auto-size ingress buffers from `resources.memoryLimit`.
+network:
+  ingress: {}
+
+resources:
+  cpuWorkers: 4
+  # Auto-splits 25% data / 15% control / 60% native heap pools.
+  memoryLimit: "2Gi"
+  diskLimit: "10Gi"
+  walSegmentSize: "64Mi"
+  shutdownMs: 15000
+
+podResources:
+  requests:
+    cpu: "2"
+    memory: 2560Mi
+  limits:
+    cpu: "4"
+    memory: 3072Mi
+
+persistence:
+  size: 16Gi
+  storageClassName: ""
+
+tls:
+  secretName: burnish-tls
+  certFile: tls.crt
+  keyFile: tls.key
+  caFile: ca.crt
+
+security:
+  # Bootstraps Meta-Raft IAM (`admin` superadmin) on first start.
+  # Collections, shards, users, roles, and API keys are managed at runtime via
+  # Admin Console or `/v1/collections` & `/v1/security/*` (0 hardcoded schemas).
+  enabled: true
+  # Optional Secret providing initial `BURNISH_ADMIN_PASSWORD` (otherwise
+  # burnish prints a cryptographically random one-time password on first boot).
+  adminPasswordSecret: ""
+  adminPasswordKey: password
+  # Service credential linking `burnish-http` Deployment -> `burnish` StatefulSet.
+  gatewayClientId: burnish-http
+  # 64-char hex SHA-256 of the secret stored in `gatewayCredentialSecret`.
+  gatewayTokenSha256: ""
+  gatewayCredentialSecret: ""
+  gatewayCredentialKey: credential
+
+encryptionAtRest:
+  enabled: false
+  secretName: ""
+  secretKey: BURNISH_ENCRYPTION_KEY
+  cipher: xchacha20-poly1305
+
+logging:
+  slowQueryMs: 500
+  slowWriteMs: 500
+  redactSensitive: true
+
+pdb:
+  enabled: true
+  maxUnavailable: 1
+
+httpGateway:
+  enabled: true
+  replicas: 2
+  workers: 4
+  requireAuth: true
+  consoleDir: /usr/share/burnish/console
+  inputLimitBytes: 2097152
+  responseBytes: 2097152
+  # Shared Secret storing a >=32-byte (or 64-hex) HMAC key for stateless multi-replica Admin Console cookies/CSRF.
+  # Required whenever `httpGateway.enabled=true` and `httpGateway.replicas > 1`.
+  sessionSecretName: ""
+  sessionSecretKey: session-secret

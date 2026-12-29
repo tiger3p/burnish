@@ -1,0 +1,67 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  zig-test:
+    name: Zig Build & Tests (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install OpenSSL 3 (Linux)
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends pkg-config libssl-dev
+
+      - name: Install OpenSSL 3 (macOS)
+        if: runner.os == 'macOS'
+        run: |
+          brew install pkg-config openssl@3
+          echo "PKG_CONFIG_PATH=$(brew --prefix openssl@3)/lib/pkgconfig:${PKG_CONFIG_PATH:-}" >> "$GITHUB_ENV"
+
+      - name: Setup Zig 0.17.1
+        uses: mlugg/setup-zig@v2
+        with:
+          version: 0.17.1
+
+      - name: Build server, HTTP gateway, and C client library
+        run: zig build --summary all
+
+      - name: Run product unit & architectural invariant tests
+        run: zig build test-product-unit --summary all
+
+      - name: Run client SDK, HTTP gateway, and C ABI tests
+        run: zig build test-client --summary all
+
+      - name: Run live E2E suites (DX-2 & LANG-1)
+        run: |
+          zig build test-product-e2e -Dtest-filter="DX-2" --summary all
+          zig build test-product-e2e -Dtest-filter="LANG-1" --summary all
+
+  ui-build:
+    name: Admin Console UI (TypeScript + Vite)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: ui/package-lock.json
+      - name: Install & build Admin Console
+        working-directory: ui
+        run: |
+          npm ci --no-audit --no-fund
+          npm run build

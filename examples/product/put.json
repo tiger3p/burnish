@@ -1,0 +1,14 @@
+{
+  "fields": {
+    "title": "메뉴",
+    "price": 17000
+  },
+  "references": {
+    "brand": [
+      {
+        "kind": "brand",
+        "key": "B"
+      }
+    ]
+  }
+}

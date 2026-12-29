@@ -1,0 +1,33 @@
+[Unit]
+Description=Burnish Unified Multi-Raft Node
+Documentation=https://github.com/tiger3p/burnish
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=burnish
+Group=burnish
+WorkingDirectory=/var/lib/burnish
+EnvironmentFile=-/etc/default/burnish
+ExecStart=/usr/local/bin/burnish serve /etc/burnish/burnish.yaml
+ExecReload=/bin/kill -HUP $MAINPID
+Restart=on-failure
+RestartSec=2s
+TimeoutStopSec=30s
+KillSignal=SIGTERM
+
+# Resource & security hardening
+LimitNOFILE=65536
+LimitCORE=0
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectHome=yes
+ProtectSystem=strict
+StateDirectory=burnish
+StateDirectoryMode=0750
+LogsDirectory=burnish
+LogsDirectoryMode=0750
+
+[Install]
+WantedBy=multi-user.target

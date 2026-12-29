@@ -1,0 +1,14 @@
+{
+  "name": "@burnish/client-ffi",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Experimental runtime-agnostic TypeScript FFI adapter interface for libburnish_client",
+  "license": "MIT",
+  "exports": {
+    ".": "./burnish_client.ts"
+  },
+  "scripts": {
+    "test": "node --experimental-strip-types --test burnish_client.test.ts"
+  }
+}

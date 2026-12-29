@@ -1,0 +1,2053 @@
+{
+  "general": {
+    "lang": "en",
+    "case": "first-letter",
+    "legaltitlechars": " %!\"$&'()*,\\-.\\/0-9:;=?@A-Z\\\\^_`a-z~\\x80-\\xFF+"
+  },
+  "namespaces": {
+    "0": {
+      "id": 0,
+      "case": "first-letter",
+      "content": "",
+      "*": ""
+    },
+    "1": {
+      "id": 1,
+      "case": "first-letter",
+      "subpages": "",
+      "canonical": "Talk",
+      "*": "Talk"
+    },
+    "2": {
+      "id": 2,
+      "case": "first-letter",
+      "subpages": "",
+      "canonical": "User",
+      "*": "User"
+    },
+    "3": {
+      "id": 3,
+      "case": "first-letter",
+      "subpages": "",
+      "canonical": "User talk",
+      "*": "User talk"
+    },
+    "4": {
+      "id": 4,
+      "case": "first-letter",
+      "subpages": "",
+      "canonical": "Project",
+      "*": "Wikipedia"
+    },
+    "5": {
+      "id": 5,
+      "case": "first-letter",
+      "subpages": "",
+      "canonical": "Project talk",
+      "*": "Wikipedia talk"
+    },
+    "6": {
+      "id": 6,
+      "case": "first-letter",
+      "canonical": "File",
+      "*": "File"
+    },
+    "7": {
+      "id": 7,
+      "case": "first-letter",
+      "subpages": "",
+      "canonical": "File talk",
+      "*": "File talk"
+    },
+    "8": {
+      "id": 8,
+      "case": "first-letter",
+      "canonical": "MediaWiki",
+      "namespaceprotection": "editinterface",
+      "*": "MediaWiki"
+    },
+    "9": {
+      "id": 9,
+      "case": "first-letter",
+      "subpages": "",
+      "canonical": "MediaWiki talk",
+      "*": "MediaWiki talk"
+    },
+    "10": {
+      "id": 10,
+      "case": "first-letter",
+      "subpages": "",
+      "canonical": "Template",
+      "*": "Template"
+    },
+    "11": {
+      "id": 11,
+      "case": "first-letter",
+      "subpages": "",
+      "canonical": "Template talk",
+      "*": "Template talk"
+    },
+    "12": {
+      "id": 12,
+      "case": "first-letter",
+      "subpages": "",
+      "canonical": "Help",
+      "*": "Help"
+    },
+    "13": {
+      "id": 13,
+      "case": "first-letter",
+      "subpages": "",
+      "canonical": "Help talk",
+      "*": "Help talk"
+    },
+    "14": {
+      "id": 14,
+      "case": "first-letter",
+      "subpages": "",
+      "canonical": "Category",
+      "*": "Category"
+    },
+    "15": {
+      "id": 15,
+      "case": "first-letter",
+      "subpages": "",
+      "canonical": "Category talk",
+      "*": "Category talk"
+    },
+    "100": {
+      "id": 100,
+      "case": "first-letter",
+      "subpages": "",
+      "canonical": "Portal",
+      "*": "Portal"
+    },
+    "101": {
+      "id": 101,
+      "case": "first-letter",
+      "subpages": "",
+      "canonical": "Portal talk",
+      "*": "Portal talk"
+    },
+    "118": {
+      "id": 118,
+      "case": "first-letter",
+      "subpages": "",
+      "canonical": "Draft",
+      "*": "Draft"
+    },
+    "119": {
+      "id": 119,
+      "case": "first-letter",
+      "subpages": "",
+      "canonical": "Draft talk",
+      "*": "Draft talk"
+    },
+    "126": {
+      "id": 126,
+      "case": "first-letter",
+      "canonical": "MOS",
+      "*": "MOS"
+    },
+    "127": {
+      "id": 127,
+      "case": "first-letter",
+      "canonical": "MOS talk",
+      "*": "MOS talk"
+    },
+    "710": {
+      "id": 710,
+      "case": "first-letter",
+      "canonical": "TimedText",
+      "*": "TimedText"
+    },
+    "711": {
+      "id": 711,
+      "case": "first-letter",
+      "canonical": "TimedText talk",
+      "*": "TimedText talk"
+    },
+    "828": {
+      "id": 828,
+      "case": "first-letter",
+      "subpages": "",
+      "canonical": "Module",
+      "*": "Module"
+    },
+    "829": {
+      "id": 829,
+      "case": "first-letter",
+      "subpages": "",
+      "canonical": "Module talk",
+      "*": "Module talk"
+    },
+    "1728": {
+      "id": 1728,
+      "case": "first-letter",
+      "subpages": "",
+      "canonical": "Event",
+      "*": "Event"
+    },
+    "1729": {
+      "id": 1729,
+      "case": "first-letter",
+      "subpages": "",
+      "canonical": "Event talk",
+      "*": "Event talk"
+    },
+    "-2": {
+      "id": -2,
+      "case": "first-letter",
+      "canonical": "Media",
+      "*": "Media"
+    },
+    "-1": {
+      "id": -1,
+      "case": "first-letter",
+      "canonical": "Special",
+      "*": "Special"
+    }
+  },
+  "namespacealiases": [
+    {
+      "id": 4,
+      "*": "WP"
+    },
+    {
+      "id": 5,
+      "*": "WT"
+    },
+    {
+      "id": 6,
+      "*": "Image"
+    },
+    {
+      "id": 7,
+      "*": "Image talk"
+    },
+    {
+      "id": 10,
+      "*": "TM"
+    }
+  ],
+  "specialpagealiases": [
+    {
+      "realname": "BrokenRedirects",
+      "aliases": [
+        "BrokenRedirects"
+      ]
+    },
+    {
+      "realname": "Deadendpages",
+      "aliases": [
+        "DeadendPages"
+      ]
+    },
+    {
+      "realname": "DoubleRedirects",
+      "aliases": [
+        "DoubleRedirects"
+      ]
+    },
+    {
+      "realname": "Longpages",
+      "aliases": [
+        "LongPages"
+      ]
+    },
+    {
+      "realname": "Ancientpages",
+      "aliases": [
+        "AncientPages"
+      ]
+    },
+    {
+      "realname": "Lonelypages",
+      "aliases": [
+        "LonelyPages",
+        "OrphanedPages"
+      ]
+    },
+    {
+      "realname": "Fewestrevisions",
+      "aliases": [
+        "FewestRevisions"
+      ]
+    },
+    {
+      "realname": "Withoutinterwiki",
+      "aliases": [
+        "WithoutInterwiki"
+      ]
+    },
+    {
+      "realname": "Protectedpages",
+      "aliases": [
+        "ProtectedPages"
+      ]
+    },
+    {
+      "realname": "Protectedtitles",
+      "aliases": [
+        "ProtectedTitles"
+      ]
+    },
+    {
+      "realname": "Shortpages",
+      "aliases": [
+        "ShortPages"
+      ]
+    },
+    {
+      "realname": "Uncategorizedcategories",
+      "aliases": [
+        "UncategorizedCategories"
+      ]
+    },
+    {
+      "realname": "Uncategorizedimages",
+      "aliases": [
+        "UncategorizedFiles",
+        "UncategorizedImages"
+      ]
+    },
+    {
+      "realname": "Uncategorizedpages",
+      "aliases": [
+        "UncategorizedPages"
+      ]
+    },
+    {
+      "realname": "Uncategorizedtemplates",
+      "aliases": [
+        "UncategorizedTemplates"
+      ]
+    },
+    {
+      "realname": "Unusedcategories",
+      "aliases": [
+        "UnusedCategories"
+      ]
+    },
+    {
+      "realname": "Unusedimages",
+      "aliases": [
+        "UnusedFiles",
+        "UnusedImages"
+      ]
+    },
+    {
+      "realname": "Unusedtemplates",
+      "aliases": [
+        "UnusedTemplates"
+      ]
+    },
+    {
+      "realname": "Unwatchedpages",
+      "aliases": [
+        "UnwatchedPages"
+      ]
+    },
+    {
+      "realname": "Wantedcategories",
+      "aliases": [
+        "WantedCategories"
+      ]
+    },
+    {
+      "realname": "Wantedfiles",
+      "aliases": [
+        "WantedFiles"
+      ]
+    },
+    {
+      "realname": "Wantedpages",
+      "aliases": [
+        "WantedPages",
+        "BrokenLinks"
+      ]
+    },
+    {
+      "realname": "Wantedtemplates",
+      "aliases": [
+        "WantedTemplates"
+      ]
+    },
+    {
+      "realname": "Allpages",
+      "aliases": [
+        "AllPages"
+      ]
+    },
+    {
+      "realname": "Prefixindex",
+      "aliases": [
+        "PrefixIndex"
+      ]
+    },
+    {
+      "realname": "Categories",
+      "aliases": [
+        "Categories"
+      ]
+    },
+    {
+      "realname": "Listredirects",
+      "aliases": [
+        "ListRedirects"
+      ]
+    },
+    {
+      "realname": "PagesWithProp",
+      "aliases": [
+        "PagesWithProp",
+        "Pageswithprop",
+        "PagesByProp",
+        "Pagesbyprop"
+      ]
+    },
+    {
+      "realname": "TrackingCategories",
+      "aliases": [
+        "TrackingCategories"
+      ]
+    },
+    {
+      "realname": "Userlogin",
+      "aliases": [
+        "UserLogin",
+        "Login"
+      ]
+    },
+    {
+      "realname": "Userlogout",
+      "aliases": [
+        "UserLogout",
+        "Logout"
+      ]
+    },
+    {
+      "realname": "CreateAccount",
+      "aliases": [
+        "CreateAccount"
+      ]
+    },
+    {
+      "realname": "LinkAccounts",
+      "aliases": [
+        "LinkAccounts"
+      ]
+    },
+    {
+      "realname": "UnlinkAccounts",
+      "aliases": [
+        "UnlinkAccounts"
+      ]
+    },
+    {
+      "realname": "ChangeCredentials",
+      "aliases": [
+        "ChangeCredentials"
+      ]
+    },
+    {
+      "realname": "RemoveCredentials",
+      "aliases": [
+        "RemoveCredentials"
+      ]
+    },
+    {
+      "realname": "AuthenticationPopupSuccess",
+      "aliases": [
+        "AuthenticationPopupSuccess"
+      ]
+    },
+    {
+      "realname": "Activeusers",
+      "aliases": [
+        "ActiveUsers"
+      ]
+    },
+    {
+      "realname": "Block",
+      "aliases": [
+        "Block",
+        "BlockIP",
+        "BlockUser"
+      ]
+    },
+    {
+      "realname": "Unblock",
+      "aliases": [
+        "Unblock",
+        "UnblockIP",
+        "UnblockUser"
+      ]
+    },
+    {
+      "realname": "BlockList",
+      "aliases": [
+        "BlockList",
+        "ListBlocks",
+        "IPBlockList"
+      ]
+    },
+    {
+      "realname": "AutoblockList",
+      "aliases": [
+        "AutoblockList",
+        "ListAutoblocks"
+      ]
+    },
+    {
+      "realname": "ChangePassword",
+      "aliases": [
+        "ChangePassword",
+        "ResetPass",
+        "ResetPassword"
+      ]
+    },
+    {
+      "realname": "BotPasswords",
+      "aliases": [
+        "BotPasswords"
+      ]
+    },
+    {
+      "realname": "PasswordReset",
+      "aliases": [
+        "PasswordReset"
+      ]
+    },
+    {
+      "realname": "DeletedContributions",
+      "aliases": [
+        "DeletedContributions",
+        "DeletedContribs"
+      ]
+    },
+    {
+      "realname": "Preferences",
+      "aliases": [
+        "Preferences",
+        "Prefs"
+      ]
+    },
+    {
+      "realname": "ResetTokens",
+      "aliases": [
+        "ResetTokens"
+      ]
+    },
+    {
+      "realname": "Contributions",
+      "aliases": [
+        "Contributions",
+        "Contribs"
+      ]
+    },
+    {
+      "realname": "Listgrouprights",
+      "aliases": [
+        "ListGroupRights",
+        "UserGroupRights"
+      ]
+    },
+    {
+      "realname": "Listgrants",
+      "aliases": [
+        "ListGrants"
+      ]
+    },
+    {
+      "realname": "Listusers",
+      "aliases": [
+        "ListUsers",
+        "UserList",
+        "Users"
+      ]
+    },
+    {
+      "realname": "Listadmins",
+      "aliases": [
+        "ListAdmins"
+      ]
+    },
+    {
+      "realname": "Listbots",
+      "aliases": [
+        "ListBots"
+      ]
+    },
+    {
+      "realname": "Userrights",
+      "aliases": [
+        "UserRights",
+        "MakeSysop",
+        "MakeBot"
+      ]
+    },
+    {
+      "realname": "EditWatchlist",
+      "aliases": [
+        "EditWatchlist"
+      ]
+    },
+    {
+      "realname": "PasswordPolicies",
+      "aliases": [
+        "PasswordPolicies"
+      ]
+    },
+    {
+      "realname": "Newimages",
+      "aliases": [
+        "NewFiles",
+        "NewImages"
+      ]
+    },
+    {
+      "realname": "Log",
+      "aliases": [
+        "Log",
+        "Logs"
+      ]
+    },
+    {
+      "realname": "Watchlist",
+      "aliases": [
+        "Watchlist"
+      ]
+    },
+    {
+      "realname": "WatchlistLabels",
+      "aliases": [
+        "WatchlistLabels"
+      ]
+    },
+    {
+      "realname": "Newpages",
+      "aliases": [
+        "NewPages"
+      ]
+    },
+    {
+      "realname": "Recentchanges",
+      "aliases": [
+        "RecentChanges"
+      ]
+    },
+    {
+      "realname": "Recentchangeslinked",
+      "aliases": [
+        "RecentChangesLinked",
+        "RelatedChanges"
+      ]
+    },
+    {
+      "realname": "Tags",
+      "aliases": [
+        "Tags"
+      ]
+    },
+    {
+      "realname": "Listfiles",
+      "aliases": [
+        "ListFiles",
+        "FileList",
+        "ImageList"
+      ]
+    },
+    {
+      "realname": "Filepath",
+      "aliases": [
+        "FilePath"
+      ]
+    },
+    {
+      "realname": "MediaStatistics",
+      "aliases": [
+        "MediaStatistics",
+        "MediaStats"
+      ]
+    },
+    {
+      "realname": "MIMEsearch",
+      "aliases": [
+        "MIMESearch"
+      ]
+    },
+    {
+      "realname": "FileDuplicateSearch",
+      "aliases": [
+        "FileDuplicateSearch"
+      ]
+    },
+    {
+      "realname": "Upload",
+      "aliases": [
+        "Upload"
+      ]
+    },
+    {
+      "realname": "UploadStash",
+      "aliases": [
+        "UploadStash"
+      ]
+    },
+    {
+      "realname": "ListDuplicatedFiles",
+      "aliases": [
+        "ListDuplicatedFiles",
+        "ListFileDuplicates"
+      ]
+    },
+    {
+      "realname": "ApiSandbox",
+      "aliases": [
+        "ApiSandbox"
+      ]
+    },
+    {
+      "realname": "Interwiki",
+      "aliases": [
+        "Interwiki"
+      ]
+    },
+    {
+      "realname": "Statistics",
+      "aliases": [
+        "Statistics",
+        "Stats"
+      ]
+    },
+    {
+      "realname": "Allmessages",
+      "aliases": [
+        "AllMessages"
+      ]
+    },
+    {
+      "realname": "Version",
+      "aliases": [
+        "Version",
+        "Versions"
+      ]
+    },
+    {
+      "realname": "Lockdb",
+      "aliases": [
+        "LockDB"
+      ]
+    },
+    {
+      "realname": "Unlockdb",
+      "aliases": [
+        "UnlockDB"
+      ]
+    },
+    {
+      "realname": "NamespaceInfo",
+      "aliases": [
+        "NamespaceInfo"
+      ]
+    },
+    {
+      "realname": "LinkSearch",
+      "aliases": [
+        "LinkSearch"
+      ]
+    },
+    {
+      "realname": "Randompage",
+      "aliases": [
+        "Random",
+        "RandomPage"
+      ]
+    },
+    {
+      "realname": "RandomInCategory",
+      "aliases": [
+        "RandomInCategory"
+      ]
+    },
+    {
+      "realname": "Randomredirect",
+      "aliases": [
+        "RandomRedirect"
+      ]
+    },
+    {
+      "realname": "Randomrootpage",
+      "aliases": [
+        "RandomRootpage"
+      ]
+    },
+    {
+      "realname": "GoToInterwiki",
+      "aliases": [
+        "GoToInterwiki"
+      ]
+    },
+    {
+      "realname": "Mostlinkedcategories",
+      "aliases": [
+        "MostLinkedCategories",
+        "MostUsedCategories"
+      ]
+    },
+    {
+      "realname": "Mostimages",
+      "aliases": [
+        "MostLinkedFiles",
+        "MostFiles",
+        "MostImages"
+      ]
+    },
+    {
+      "realname": "Mostinterwikis",
+      "aliases": [
+        "MostInterwikis"
+      ]
+    },
+    {
+      "realname": "Mostlinked",
+      "aliases": [
+        "MostLinkedPages",
+        "MostLinked"
+      ]
+    },
+    {
+      "realname": "Mostlinkedtemplates",
+      "aliases": [
+        "MostTranscludedPages",
+        "MostLinkedTemplates",
+        "MostUsedTemplates"
+      ]
+    },
+    {
+      "realname": "Mostcategories",
+      "aliases": [
+        "MostCategories"
+      ]
+    },
+    {
+      "realname": "Mostrevisions",
+      "aliases": [
+        "MostRevisions"
+      ]
+    },
+    {
+      "realname": "ComparePages",
+      "aliases": [
+        "ComparePages"
+      ]
+    },
+    {
+      "realname": "Export",
+      "aliases": [
+        "Export"
+      ]
+    },
+    {
+      "realname": "Import",
+      "aliases": [
+        "Import"
+      ]
+    },
+    {
+      "realname": "Undelete",
+      "aliases": [
+        "Undelete",
+        "UndeletePage"
+      ]
+    },
+    {
+      "realname": "Whatlinkshere",
+      "aliases": [
+        "WhatLinksHere"
+      ]
+    },
+    {
+      "realname": "MergeHistory",
+      "aliases": [
+        "MergeHistory"
+      ]
+    },
+    {
+      "realname": "ExpandTemplates",
+      "aliases": [
+        "ExpandTemplates"
+      ]
+    },
+    {
+      "realname": "ChangeContentModel",
+      "aliases": [
+        "ChangeContentModel"
+      ]
+    },
+    {
+      "realname": "Booksources",
+      "aliases": [
+        "BookSources"
+      ]
+    },
+    {
+      "realname": "ApiHelp",
+      "aliases": [
+        "ApiHelp"
+      ]
+    },
+    {
+      "realname": "Blankpage",
+      "aliases": [
+        "BlankPage"
+      ]
+    },
+    {
+      "realname": "DeletePage",
+      "aliases": [
+        "DeletePage",
+        "Delete"
+      ]
+    },
+    {
+      "realname": "Diff",
+      "aliases": [
+        "Diff"
+      ]
+    },
+    {
+      "realname": "EditPage",
+      "aliases": [
+        "EditPage",
+        "Edit"
+      ]
+    },
+    {
+      "realname": "EditTags",
+      "aliases": [
+        "EditTags"
+      ]
+    },
+    {
+      "realname": "Emailuser",
+      "aliases": [
+        "EmailUser",
+        "Email"
+      ]
+    },
+    {
+      "realname": "Movepage",
+      "aliases": [
+        "MovePage"
+      ]
+    },
+    {
+      "realname": "Mycontributions",
+      "aliases": [
+        "MyContributions",
+        "MyContribs"
+      ]
+    },
+    {
+      "realname": "MyLanguage",
+      "aliases": [
+        "MyLanguage"
+      ]
+    },
+    {
+      "realname": "Mylog",
+      "aliases": [
+        "MyLog",
+        "MyLogs"
+      ]
+    },
+    {
+      "realname": "Mypage",
+      "aliases": [
+        "MyPage"
+      ]
+    },
+    {
+      "realname": "Mytalk",
+      "aliases": [
+        "MyTalk"
+      ]
+    },
+    {
+      "realname": "PageHistory",
+      "aliases": [
+        "PageHistory",
+        "History"
+      ]
+    },
+    {
+      "realname": "PageInfo",
+      "aliases": [
+        "PageInfo",
+        "Info"
+      ]
+    },
+    {
+      "realname": "ProtectPage",
+      "aliases": [
+        "ProtectPage",
+        "Protect"
+      ]
+    },
+    {
+      "realname": "Purge",
+      "aliases": [
+        "Purge"
+      ]
+    },
+    {
+      "realname": "Myuploads",
+      "aliases": [
+        "MyUploads",
+        "MyFiles"
+      ]
+    },
+    {
+      "realname": "AllMyUploads",
+      "aliases": [
+        "AllMyUploads",
+        "AllMyFiles"
+      ]
+    },
+    {
+      "realname": "NewSection",
+      "aliases": [
+        "NewSection",
+        "Newsection"
+      ]
+    },
+    {
+      "realname": "PermanentLink",
+      "aliases": [
+        "PermanentLink",
+        "PermaLink"
+      ]
+    },
+    {
+      "realname": "Redirect",
+      "aliases": [
+        "Redirect"
+      ]
+    },
+    {
+      "realname": "Renameuser",
+      "aliases": [
+        "RenameUser"
+      ]
+    },
+    {
+      "realname": "Revisiondelete",
+      "aliases": [
+        "RevisionDelete"
+      ]
+    },
+    {
+      "realname": "RunJobs",
+      "aliases": [
+        "RunJobs"
+      ]
+    },
+    {
+      "realname": "Specialpages",
+      "aliases": [
+        "SpecialPages"
+      ]
+    },
+    {
+      "realname": "PageData",
+      "aliases": [
+        "PageData"
+      ]
+    },
+    {
+      "realname": "Contribute",
+      "aliases": [
+        "Contribute"
+      ]
+    },
+    {
+      "realname": "TalkPage",
+      "aliases": [
+        "TalkPage"
+      ]
+    },
+    {
+      "realname": "Search",
+      "aliases": [
+        "Search"
+      ]
+    },
+    {
+      "realname": "Confirmemail",
+      "aliases": [
+        "ConfirmEmail"
+      ]
+    },
+    {
+      "realname": "Invalidateemail",
+      "aliases": [
+        "InvalidateEmail"
+      ]
+    },
+    {
+      "realname": "ChangeEmail",
+      "aliases": [
+        "ChangeEmail"
+      ]
+    },
+    {
+      "realname": "Mute",
+      "aliases": [
+        "Mute",
+        "MuteUser"
+      ]
+    },
+    {
+      "realname": "EditRecovery",
+      "aliases": [
+        "EditRecovery"
+      ]
+    },
+    {
+      "realname": "Hieroglyphs",
+      "aliases": [
+        "Hieroglyphs"
+      ]
+    },
+    {
+      "realname": "SiteMatrix",
+      "aliases": [
+        "SiteMatrix",
+        "WikimediaWikis"
+      ]
+    },
+    {
+      "realname": "CiteThisPage",
+      "aliases": [
+        "CiteThisPage",
+        "Cite"
+      ]
+    },
+    {
+      "realname": "CategoryTree",
+      "aliases": [
+        "CategoryTree"
+      ]
+    },
+    {
+      "realname": "Gadgets",
+      "aliases": [
+        "Gadgets"
+      ]
+    },
+    {
+      "realname": "GadgetUsage",
+      "aliases": [
+        "GadgetUsage"
+      ]
+    },
+    {
+      "realname": "OrphanedTimedText",
+      "aliases": [
+        "OrphanedTimedText"
+      ]
+    },
+    {
+      "realname": "TranscodeStatistics",
+      "aliases": [
+        "Transcode_statistics",
+        "Transcode_Statistics",
+        "TimedMediaHandler"
+      ]
+    },
+    {
+      "realname": "UrlShortener",
+      "aliases": [
+        "UrlShortener"
+      ]
+    },
+    {
+      "realname": "UrlRedirector",
+      "aliases": [
+        "UrlRedirector"
+      ]
+    },
+    {
+      "realname": "ManageShortUrls",
+      "aliases": [
+        "ManageShortUrls"
+      ]
+    },
+    {
+      "realname": "QrCode",
+      "aliases": [
+        "QrCode"
+      ]
+    },
+    {
+      "realname": "GlobalBlock",
+      "aliases": [
+        "GlobalBlock"
+      ]
+    },
+    {
+      "realname": "GlobalBlockList",
+      "aliases": [
+        "GlobalBlockList",
+        "ListGlobalBlocks"
+      ]
+    },
+    {
+      "realname": "GlobalBlockStatus",
+      "aliases": [
+        "GlobalBlockStatus",
+        "GlobalBlockWhitelist",
+        "DisableGlobalBlock"
+      ]
+    },
+    {
+      "realname": "RemoveGlobalBlock",
+      "aliases": [
+        "GlobalUnblock",
+        "RemoveGlobalBlock"
+      ]
+    },
+    {
+      "realname": "MassGlobalBlock",
+      "aliases": [
+        "MassGlobalBlock",
+        "MultiGlobalBlock"
+      ]
+    },
+    {
+      "realname": "Contact",
+      "aliases": [
+        "Contact"
+      ]
+    },
+    {
+      "realname": "SecurePoll",
+      "aliases": [
+        "SecurePoll"
+      ]
+    },
+    {
+      "realname": "Nuke",
+      "aliases": [
+        "Nuke"
+      ]
+    },
+    {
+      "realname": "Captcha",
+      "aliases": [
+        "Captcha"
+      ]
+    },
+    {
+      "realname": "CentralAuth",
+      "aliases": [
+        "CentralAuth",
+        "GlobalAccount",
+        "CA"
+      ]
+    },
+    {
+      "realname": "CentralAutoLogin",
+      "aliases": [
+        "CentralAutoLogin"
+      ]
+    },
+    {
+      "realname": "CentralLogin",
+      "aliases": [
+        "CentralLogin"
+      ]
+    },
+    {
+      "realname": "CreateLocalAccount",
+      "aliases": [
+        "CreateLocalAccount"
+      ]
+    },
+    {
+      "realname": "MergeAccount",
+      "aliases": [
+        "MergeAccount"
+      ]
+    },
+    {
+      "realname": "GlobalGroupMembership",
+      "aliases": [
+        "GlobalUserRights",
+        "GlobalGroupMembership"
+      ]
+    },
+    {
+      "realname": "GlobalGroupPermissions",
+      "aliases": [
+        "GlobalGroupPermissions"
+      ]
+    },
+    {
+      "realname": "WikiSets",
+      "aliases": [
+        "WikiSets",
+        "EditWikiSets"
+      ]
+    },
+    {
+      "realname": "GlobalUsers",
+      "aliases": [
+        "GlobalUsers"
+      ]
+    },
+    {
+      "realname": "MultiLock",
+      "aliases": [
+        "MultiLock"
+      ]
+    },
+    {
+      "realname": "GlobalRenameUser",
+      "aliases": [
+        "GlobalRenameUser"
+      ]
+    },
+    {
+      "realname": "GlobalRenameProgress",
+      "aliases": [
+        "GlobalRenameProgress"
+      ]
+    },
+    {
+      "realname": "ApiFeatureUsage",
+      "aliases": [
+        "ApiFeatureUsage"
+      ]
+    },
+    {
+      "realname": "BannerLoader",
+      "aliases": [
+        "BannerLoader"
+      ]
+    },
+    {
+      "realname": "BannerRandom",
+      "aliases": [
+        "BannerRandom"
+      ]
+    },
+    {
+      "realname": "RecordImpression",
+      "aliases": [
+        "RecordImpression"
+      ]
+    },
+    {
+      "realname": "HideBanners",
+      "aliases": [
+        "HideBanners"
+      ]
+    },
+    {
+      "realname": "RestSandbox",
+      "aliases": [
+        "RestSandbox"
+      ]
+    },
+    {
+      "realname": "Book",
+      "aliases": [
+        "Book",
+        "Collection"
+      ]
+    },
+    {
+      "realname": "DownloadAsPdf",
+      "aliases": [
+        "DownloadAsPdf",
+        "ElectronPdf"
+      ]
+    },
+    {
+      "realname": "AccountRecovery",
+      "aliases": [
+        "AccountRecovery"
+      ]
+    },
+    {
+      "realname": "AbuseLog",
+      "aliases": [
+        "AbuseLog"
+      ]
+    },
+    {
+      "realname": "AbuseFilter",
+      "aliases": [
+        "AbuseFilter"
+      ]
+    },
+    {
+      "realname": "BlockedExternalDomains",
+      "aliases": [
+        "BlockedExternalDomains"
+      ]
+    },
+    {
+      "realname": "MostGloballyLinkedFiles",
+      "aliases": [
+        "MostGloballyLinkedFiles"
+      ]
+    },
+    {
+      "realname": "GloballyWantedFiles",
+      "aliases": [
+        "GloballyWantedFiles"
+      ]
+    },
+    {
+      "realname": "GlobalUsage",
+      "aliases": [
+        "GlobalUsage"
+      ]
+    },
+    {
+      "realname": "NewArticle",
+      "aliases": [
+        "NewArticle"
+      ]
+    },
+    {
+      "realname": "MassMessage",
+      "aliases": [
+        "MassMessage"
+      ]
+    },
+    {
+      "realname": "CreateMassMessageList",
+      "aliases": [
+        "CreateMassMessageList"
+      ]
+    },
+    {
+      "realname": "EditMassMessageList",
+      "aliases": [
+        "EditMassMessageList"
+      ]
+    },
+    {
+      "realname": "BetaFeatures",
+      "aliases": [
+        "BetaFeatures"
+      ]
+    },
+    {
+      "realname": "LintErrors",
+      "aliases": [
+        "LintErrors"
+      ]
+    },
+    {
+      "realname": "LintTemplateErrors",
+      "aliases": [
+        "LintTemplateErrors"
+      ]
+    },
+    {
+      "realname": "CollabPad",
+      "aliases": [
+        "CollabPad",
+        "Collab_Pad"
+      ]
+    },
+    {
+      "realname": "EditCheckHeadless",
+      "aliases": [
+        "EditCheckHeadless",
+        "Edit_check_headless"
+      ]
+    },
+    {
+      "realname": "EditChecks",
+      "aliases": [
+        "EditChecks",
+        "Edit_checks"
+      ]
+    },
+    {
+      "realname": "TemplateDiscovery",
+      "aliases": [
+        "TemplateDiscovery",
+        "Template_Discovery",
+        "TemplateSearch"
+      ]
+    },
+    {
+      "realname": "MobileAppRedirect",
+      "aliases": [
+        "MobileAppRedirect"
+      ]
+    },
+    {
+      "realname": "MobileDiff",
+      "aliases": [
+        "MobileDiff"
+      ]
+    },
+    {
+      "realname": "History",
+      "aliases": [
+        "History"
+      ]
+    },
+    {
+      "realname": "MobileOptions",
+      "aliases": [
+        "MobileOptions"
+      ]
+    },
+    {
+      "realname": "MobileLanguages",
+      "aliases": [
+        "MobileLanguages"
+      ]
+    },
+    {
+      "realname": "Uploads",
+      "aliases": [
+        "Uploads"
+      ]
+    },
+    {
+      "realname": "MathShowImage",
+      "aliases": [
+        "MathShowImage"
+      ]
+    },
+    {
+      "realname": "MathStatus",
+      "aliases": [
+        "MathStatus"
+      ]
+    },
+    {
+      "realname": "MathWikibase",
+      "aliases": [
+        "MathWikibase"
+      ]
+    },
+    {
+      "realname": "FeedItem",
+      "aliases": [
+        "FeedItem"
+      ]
+    },
+    {
+      "realname": "NewPagesFeed",
+      "aliases": [
+        "NewPagesFeed"
+      ]
+    },
+    {
+      "realname": "Notifications",
+      "aliases": [
+        "Notifications"
+      ]
+    },
+    {
+      "realname": "DisplayNotificationsConfiguration",
+      "aliases": [
+        "DisplayNotificationsConfiguration"
+      ]
+    },
+    {
+      "realname": "NotificationsMarkRead",
+      "aliases": [
+        "NotificationsMarkRead"
+      ]
+    },
+    {
+      "realname": "Thanks",
+      "aliases": [
+        "Thanks"
+      ]
+    },
+    {
+      "realname": "DisambiguationPages",
+      "aliases": [
+        "DisambiguationPages"
+      ]
+    },
+    {
+      "realname": "DisambiguationPageLinks",
+      "aliases": [
+        "DisambiguationPageLinks"
+      ]
+    },
+    {
+      "realname": "TopicSubscriptions",
+      "aliases": [
+        "TopicSubscriptions"
+      ]
+    },
+    {
+      "realname": "FindComment",
+      "aliases": [
+        "FindComment"
+      ]
+    },
+    {
+      "realname": "GoToComment",
+      "aliases": [
+        "GoToComment"
+      ]
+    },
+    {
+      "realname": "DiscussionToolsDebug",
+      "aliases": [
+        "DiscussionToolsDebug"
+      ]
+    },
+    {
+      "realname": "TwoColConflictProvideSubmittedText",
+      "aliases": [
+        "ProvideSubmittedText"
+      ]
+    },
+    {
+      "realname": "WikimediaDebug",
+      "aliases": [
+        "WikimediaDebug"
+      ]
+    },
+    {
+      "realname": "ContentTranslation",
+      "aliases": [
+        "ContentTranslation",
+        "CX"
+      ]
+    },
+    {
+      "realname": "AutomaticTranslation",
+      "aliases": [
+        "AutomaticTranslation",
+        "MinT"
+      ]
+    },
+    {
+      "realname": "ExternalGuidance",
+      "aliases": [
+        "ExternalGuidance"
+      ]
+    },
+    {
+      "realname": "UnconnectedPages",
+      "aliases": [
+        "UnconnectedPages",
+        "WithoutConnection",
+        "WithoutSitelinks"
+      ]
+    },
+    {
+      "realname": "PagesWithBadges",
+      "aliases": [
+        "PagesWithBadges",
+        "QueryBadges"
+      ]
+    },
+    {
+      "realname": "EntityUsage",
+      "aliases": [
+        "EntityUsage",
+        "EntityUsageData"
+      ]
+    },
+    {
+      "realname": "TemplateSandbox",
+      "aliases": [
+        "TemplateSandbox"
+      ]
+    },
+    {
+      "realname": "PageAssessments",
+      "aliases": [
+        "PageAssessments"
+      ]
+    },
+    {
+      "realname": "GlobalJsonLinks",
+      "aliases": [
+        "GlobalJsonLinks"
+      ]
+    },
+    {
+      "realname": "OAuth",
+      "aliases": [
+        "OAuth",
+        "MWOAuth"
+      ]
+    },
+    {
+      "realname": "OAuthManageMyGrants",
+      "aliases": [
+        "OAuthManageMyGrants",
+        "OAuthGrants"
+      ]
+    },
+    {
+      "realname": "OAuthListConsumers",
+      "aliases": [
+        "OAuthListConsumers"
+      ]
+    },
+    {
+      "realname": "OAuthConsumerRegistration",
+      "aliases": [
+        "OAuthConsumerRegistration",
+        "OAuthRegistration"
+      ]
+    },
+    {
+      "realname": "OAuthManageConsumers",
+      "aliases": [
+        "OAuthManageConsumers"
+      ]
+    },
+    {
+      "realname": "DisableOATHForUser",
+      "aliases": [
+        "DisableOATHForUser"
+      ]
+    },
+    {
+      "realname": "OATHManage",
+      "aliases": [
+        "AccountSecurity",
+        "Manage_Two-factor_authentication",
+        "OATH_Manage",
+        "OATHManage",
+        "OATH",
+        "Two-factor_authentication",
+        "OATHAuth"
+      ]
+    },
+    {
+      "realname": "Recover2FAForUser",
+      "aliases": [
+        "Recover2FAForUser"
+      ]
+    },
+    {
+      "realname": "VerifyOATHForUser",
+      "aliases": [
+        "VerifyOATHForUser"
+      ]
+    },
+    {
+      "realname": "ORESModels",
+      "aliases": [
+        "ORESModels"
+      ]
+    },
+    {
+      "realname": "CheckUser",
+      "aliases": [
+        "CheckUser"
+      ]
+    },
+    {
+      "realname": "CheckUserLog",
+      "aliases": [
+        "CheckUserLog"
+      ]
+    },
+    {
+      "realname": "Investigate",
+      "aliases": [
+        "Investigate"
+      ]
+    },
+    {
+      "realname": "InvestigateBlock",
+      "aliases": [
+        "InvestigateBlock"
+      ]
+    },
+    {
+      "realname": "RangeCalculator",
+      "aliases": [
+        "RangeCalculator"
+      ]
+    },
+    {
+      "realname": "AbuseReview",
+      "aliases": [
+        "AbuseReview"
+      ]
+    },
+    {
+      "realname": "Map",
+      "aliases": [
+        "Map"
+      ]
+    },
+    {
+      "realname": "ReadingLists",
+      "aliases": [
+        "ReadingLists"
+      ]
+    },
+    {
+      "realname": "GlobalPreferences",
+      "aliases": [
+        "GlobalPreferences"
+      ]
+    },
+    {
+      "realname": "MentorDashboard",
+      "aliases": [
+        "MentorDashboard"
+      ]
+    },
+    {
+      "realname": "ManageMentors",
+      "aliases": [
+        "ManageMentors"
+      ]
+    },
+    {
+      "realname": "EnrollAsMentor",
+      "aliases": [
+        "EnrollAsMentor"
+      ]
+    },
+    {
+      "realname": "QuitMentorship",
+      "aliases": [
+        "QuitMentorship"
+      ]
+    },
+    {
+      "realname": "EnableEventRegistration",
+      "aliases": [
+        "EnableEventRegistration"
+      ]
+    },
+    {
+      "realname": "EditEventRegistration",
+      "aliases": [
+        "EditEventRegistration"
+      ]
+    },
+    {
+      "realname": "DeleteEventRegistration",
+      "aliases": [
+        "DeleteEventRegistration"
+      ]
+    },
+    {
+      "realname": "RegisterForEvent",
+      "aliases": [
+        "RegisterForEvent"
+      ]
+    },
+    {
+      "realname": "CancelEventRegistration",
+      "aliases": [
+        "CancelEventRegistration"
+      ]
+    },
+    {
+      "realname": "MyEvents",
+      "aliases": [
+        "MyEvents"
+      ]
+    },
+    {
+      "realname": "AllEvents",
+      "aliases": [
+        "AllEvents"
+      ]
+    },
+    {
+      "realname": "EventDetails",
+      "aliases": [
+        "EventDetails"
+      ]
+    },
+    {
+      "realname": "GenerateInvitationList",
+      "aliases": [
+        "GenerateInvitationList"
+      ]
+    },
+    {
+      "realname": "MyInvitationLists",
+      "aliases": [
+        "MyInvitationLists"
+      ]
+    },
+    {
+      "realname": "InvitationList",
+      "aliases": [
+        "InvitationList"
+      ]
+    },
+    {
+      "realname": "Nearby",
+      "aliases": [
+        "Nearby"
+      ]
+    },
+    {
+      "realname": "PersonalDashboard",
+      "aliases": [
+        "PersonalDashboard",
+        "Personal_Dashboard"
+      ]
+    },
+    {
+      "realname": "CommunityConfiguration",
+      "aliases": [
+        "CommunityConfiguration",
+        "CommunityConfig"
+      ]
+    },
+    {
+      "realname": "SemanticSearch",
+      "aliases": [
+        "SemanticSearch"
+      ]
+    },
+    {
+      "realname": "RevisionReview",
+      "aliases": [
+        "RevisionReview"
+      ]
+    },
+    {
+      "realname": "PendingChanges",
+      "aliases": [
+        "PendingChanges",
+        "OldReviewedPages"
+      ]
+    },
+    {
+      "realname": "ValidationStatistics",
+      "aliases": [
+        "ValidationStatistics"
+      ]
+    },
+    {
+      "realname": "StablePages",
+      "aliases": [
+        "StablePages"
+      ]
+    },
+    {
+      "realname": "SecurePollLog",
+      "aliases": [
+        "SecurePollLog"
+      ]
+    },
+    {
+      "realname": "GlobalRenameRequest",
+      "aliases": [
+        "GlobalRenameRequest"
+      ]
+    },
+    {
+      "realname": "GlobalRenameQueue",
+      "aliases": [
+        "GlobalRenameQueue"
+      ]
+    },
+    {
+      "realname": "GlobalVanishRequest",
+      "aliases": [
+        "GlobalVanishRequest"
+      ]
+    },
+    {
+      "realname": "IPContributions",
+      "aliases": [
+        "IPContributions",
+        "IPContribs"
+      ]
+    },
+    {
+      "realname": "GlobalContributions",
+      "aliases": [
+        "GlobalContributions",
+        "GlobalContribs"
+      ]
+    },
+    {
+      "realname": "SuggestedInvestigations",
+      "aliases": [
+        "SuggestedInvestigations"
+      ]
+    },
+    {
+      "realname": "IPInfo",
+      "aliases": [
+        "IPInfo"
+      ]
+    },
+    {
+      "realname": "EditGrowthConfig",
+      "aliases": [
+        "EditGrowthConfig"
+      ]
+    },
+    {
+      "realname": "Home",
+      "aliases": [
+        "Home"
+      ]
+    },
+    {
+      "realname": "AccountSetup",
+      "aliases": [
+        "AccountSetup"
+      ]
+    },
+    {
+      "realname": "Homepage",
+      "aliases": [
+        "Homepage"
+      ]
+    },
+    {
+      "realname": "Impact",
+      "aliases": [
+        "Impact"
+      ]
+    },
+    {
+      "realname": "ClaimMentee",
+      "aliases": [
+        "ClaimMentee"
+      ]
+    },
+    {
+      "realname": "NewcomerTasksInfo",
+      "aliases": [
+        "NewcomerTasksInfo"
+      ]
+    },
+    {
+      "realname": "WelcomeSurvey",
+      "aliases": [
+        "WelcomeSurvey"
+      ]
+    }
+  ]
+}

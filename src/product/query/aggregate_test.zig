@@ -1,0 +1,31 @@
+const std = @import("std");
+const raw = @import("../../protocol/search/values.zig");
+const State = @import("aggregate.zig").State;
+test "global typed aggregate combines sum and count with checked wide integers and missing" {
+    const a = std.testing.allocator;
+    var state = State{ .a = a, .request = .{ .kind = .avg, .binding = .{ .field = 0 } } };
+    defer state.deinit();
+    const first: raw.AggregateResult = .{ .documents = 1, .missing = 0, .count = 1, .min = .{ .unsigned = 10 }, .max = .{ .unsigned = 10 }, .sum = .{ .unsigned = 10 }, .average = 10, .terms = &.{} };
+    var second = first;
+    second.documents = 4;
+    second.missing = 1;
+    second.count = 3;
+    second.sum = .{ .unsigned = 90 };
+    second.min = .{ .unsigned = 30 };
+    second.max = .{ .unsigned = 30 };
+    second.average = 30;
+    try state.add(first);
+    try state.add(second);
+    var arena = std.heap.ArenaAllocator.init(a);
+    defer arena.deinit();
+    const result = try state.finish(arena.allocator());
+    try std.testing.expectEqual(@as(f128, 25), result.average.?);
+    try std.testing.expectEqual(@as(u64, 5), result.documents);
+    try std.testing.expectEqual(@as(u64, 1), result.missing);
+    try std.testing.expectEqual(@as(u128, 100), result.sum.?.unsigned);
+    var large = State{ .a = a, .request = .{ .kind = .sum, .binding = .{ .field = 0 } } };
+    defer large.deinit();
+    second.sum = .{ .unsigned = std.math.maxInt(u128) };
+    try large.add(second);
+    try std.testing.expectError(error.NumericOverflow, large.add(first));
+}

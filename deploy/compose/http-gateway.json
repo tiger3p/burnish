@@ -1,0 +1,19 @@
+{
+  "listen": "0.0.0.0:8080",
+  "endpoints": [
+    "burnish-1:9000",
+    "burnish-2:9000",
+    "burnish-3:9000"
+  ],
+  "trust_file": "/certs/ca.pem",
+  "credential": "compose-gateway-service-token",
+  "expected_client": "burnish-http",
+  "require_auth": true,
+  "console_dir": "/usr/share/burnish/console",
+  "cluster_metrics": "burnish-1:9100",
+  "workers": 2,
+  "connections": 4,
+  "active_calls": 64,
+  "input_limit_bytes": 4194304,
+  "response_bytes": 16777216
+}

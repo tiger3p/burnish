@@ -1,0 +1,16 @@
+{
+  "name": "burnish-mcp",
+  "version": "0.1.0",
+  "description": "Zero-dependency MCP stdio server for Burnish (Hybrid RAG, Multi-Hop ACL Joins, Atomic CRUD)",
+  "type": "module",
+  "bin": {
+    "burnish-mcp": "./burnish-mcp.mjs"
+  },
+  "engines": {
+    "node": ">=22.0.0"
+  },
+  "scripts": {
+    "start": "node ./burnish-mcp.mjs",
+    "test:e2e": "node ./test_e2e.mjs"
+  }
+}

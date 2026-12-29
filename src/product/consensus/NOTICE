@@ -1,0 +1,5 @@
+Raft state-transition algorithms and selected correctness scenarios are adapted
+from TiKV raft-rs, revision ad13f3d90780f53aea2488c6a4b76c0d334bf136.
+Copyright TiKV Project Authors. Licensed under Apache License 2.0.
+The Zig event, ownership, persistence-completion and storage integration are
+implemented for this project. The accompanying Apache-2.0.txt supplies the license.

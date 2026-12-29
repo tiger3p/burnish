@@ -1,0 +1,13 @@
+{
+  "name": "burnish-wiki-fixture",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "node --test *.test.mjs"
+  },
+  "dependencies": {
+    "mediawiki-title": "0.7.5",
+    "saxes": "6.0.0",
+    "wtf_wikipedia": "10.4.2"
+  }
+}

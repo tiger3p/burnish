@@ -1,0 +1,132 @@
+//! Fast product unit tests (zero external binary installs, zero C test plugins, zero multi-node subprocess E2E).
+//! Run via `zig build test-product-unit`.
+pub const product = @import("product/root.zig");
+pub const burnish_client_sdk = @import("client.zig");
+
+test {
+    // 0. Executable architectural invariant guards (Single-SSOT, leaf BodyGate lock order)
+    _ = @import("product/architecture_guard_test.zig");
+
+    // 1. Runtime, protocol, CLI, and gateway unit suites
+    _ = @import("runtime/parallel.zig");
+    _ = @import("runtime/darwin.zig");
+    _ = @import("runtime/budget.zig");
+    _ = @import("runtime/heap_tune.zig");
+    _ = @import("runtime/executor.zig");
+    _ = @import("runtime/observation/histogram.zig");
+    _ = @import("runtime/observation/context.zig");
+    _ = @import("product/runtime/reactor_test.zig");
+    _ = @import("product/runtime/linux_kernel_test.zig");
+    _ = @import("product/runtime/runtime_test.zig");
+    _ = @import("protocol/sha256.zig");
+    _ = @import("cli/analysis.zig");
+    _ = @import("cli/import.zig");
+    _ = @import("cli/remote.zig");
+    _ = @import("cli/serve.zig");
+    _ = @import("cli/client_config.zig");
+    _ = @import("cli/admin.zig");
+    _ = @import("cli/admin_render.zig");
+    _ = @import("cli/app.zig");
+    _ = @import("product/gateway/metrics_http.zig");
+    _ = @import("product/gateway/output.zig");
+    _ = @import("product/gateway/audit_log.zig");
+    _ = @import("product/gateway/obs_log.zig");
+    _ = @import("product/gateway/configuration.zig");
+    _ = @import("product/gateway/native_session.zig");
+
+    // 2. Consensus, journal, host, shard, and cluster unit suites (no live multi-node subprocess E2E)
+    _ = @import("product/consensus/core_test.zig");
+    _ = @import("product/journal/hlc.zig");
+    _ = @import("product/journal/sim_io.zig");
+    _ = @import("product/journal/shared_wal.zig");
+    _ = @import("product/host/raft_host.zig");
+    _ = @import("product/cluster/meta_state.zig");
+    _ = @import("product/cluster/node_components.zig");
+    _ = @import("product/cluster/iam_ledger.zig");
+    _ = @import("product/cluster/cluster_iam.zig");
+    _ = @import("product/cluster/cluster_admin_obs.zig");
+    _ = @import("product/shard/body_store.zig");
+    _ = @import("product/shard/shard_state.zig");
+    _ = @import("product/shard/shard_engine.zig");
+    _ = @import("product/shard/shard_indexer.zig");
+    _ = @import("product/cluster/shard_codec.zig");
+    _ = @import("product/cluster/shard_split.zig");
+    _ = @import("product/cluster/shard_worker.zig");
+    _ = @import("product/cluster/shard_worker_backup.zig");
+    _ = @import("product/cluster/shard_worker_test.zig");
+    _ = @import("product/cluster/peer_rpc.zig");
+    _ = @import("product/cluster/peer_rpc_test.zig");
+    _ = @import("product/cluster/hlc_query_corpus.zig");
+    _ = @import("product/cluster/hlc_query_types.zig");
+    _ = @import("product/cluster/hlc_query_stats.zig");
+    _ = @import("product/cluster/hlc_query_relations.zig");
+    _ = @import("product/cluster/hlc_query.zig");
+    _ = @import("product/cluster/hlc_query_window.zig");
+    _ = @import("product/cluster/hlc_query_agg_tree.zig");
+    _ = @import("product/cluster/cluster_query_rpc.zig");
+    _ = @import("product/cluster/cluster_client.zig");
+    _ = @import("product/cluster/cluster_control.zig");
+    _ = @import("product/cluster/cluster_ingest.zig");
+    _ = @import("product/cluster/cluster_rebalance.zig");
+    _ = @import("product/cluster/snapshot_stream.zig");
+    _ = @import("product/cluster/reverse_coordinator.zig");
+    _ = @import("product/cluster/page_store.zig");
+    _ = @import("product/cluster/schema_def.zig");
+    _ = @import("product/cluster/cluster_node.zig");
+    _ = @import("product/cluster/cluster_metrics.zig");
+    _ = @import("product/cluster/cluster_raft_loop.zig");
+    _ = @import("product/cluster/disk_guard.zig");
+    _ = @import("product/backup/backup_repo.zig");
+    _ = @import("product/cluster/cluster_backup.zig");
+    _ = @import("product/cluster/cluster_restore.zig");
+    _ = @import("product/cluster/cluster_backup_rpc.zig");
+    _ = @import("product/cluster/cluster_lifecycle.zig");
+    _ = @import("product/cluster/cluster_collections.zig");
+
+    // 3. Storage, read, native, query, and source unit suites
+    _ = @import("product/storage/at_rest_cipher.zig");
+    _ = @import("product/storage/encrypted_io.zig");
+    _ = @import("product/storage/zstd.zig");
+    _ = @import("product/storage/fsst.zig");
+    _ = @import("product/storage/byte_order.zig");
+    _ = @import("product/storage/block_integrity.zig");
+    _ = @import("product/storage/sorted_block.zig");
+    _ = @import("product/storage/artifacts.zig");
+    _ = @import("product/storage/image_bundle.zig");
+    _ = @import("product/storage/map.zig");
+    _ = @import("product/storage/map_runs.zig");
+    _ = @import("product/storage/search_input.zig");
+    _ = @import("product/storage/restart.zig");
+    _ = @import("product/read/key_dict.zig");
+    _ = @import("product/read/mem_run.zig");
+    _ = @import("product/read/run_map.zig");
+    _ = @import("product/read/term_stats.zig");
+    _ = @import("product/read/forward_pack.zig");
+    _ = @import("product/read/relations.zig");
+    _ = @import("product/read/relations_csr.zig");
+    _ = @import("product/read/sparse_statistics.zig");
+    _ = @import("product/read/statistics_delta.zig");
+    _ = @import("product/native/account.zig");
+    _ = @import("product/native/files.zig");
+    _ = @import("product/native/lane_test.zig");
+    _ = @import("product/query/hlc_snapshot.zig");
+    _ = @import("product/query/analyzed.zig");
+    _ = @import("product/query/relation_expand.zig");
+    _ = @import("product/query/plugin_loader.zig");
+    _ = @import("product/query/mmr.zig");
+    _ = @import("product/query/sip_filter.zig");
+    _ = @import("product/query/relation_plan.zig");
+    _ = @import("product/query/frontier.zig");
+    _ = @import("product/query/frontier_test.zig");
+    _ = @import("product/query/slot_columns.zig");
+    _ = @import("product/query/model_features.zig");
+    _ = @import("product/query/model_window.zig");
+    _ = @import("product/query/model_registry.zig");
+    _ = @import("product/query/aggregate.zig");
+    _ = @import("product/query/aggregate_test.zig");
+    _ = @import("product/query/fragment.zig");
+    _ = @import("product/query/lookup.zig");
+    _ = @import("product/query/inspect_source.zig");
+    _ = @import("product/source/schema_test.zig");
+    _ = @import("product/source/input_digest_test.zig");
+}
