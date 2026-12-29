@@ -4,8 +4,8 @@
     .version = "0.1.0",
     .dependencies = .{
         .wimble = .{
-            .url = "git+https://github.com/tiger3p/wimble#3132fa6d3b37d8bc5964185e2ead8884f3e8b97b",
-            .hash = "wimble-0.1.0-EjJja1IkdQDDlG3gIkY2K5pAEZWtj7yFVw02rNmRs-FD",
+            .url = "git+https://github.com/tiger3p/wimble#fbfd5f20890a277aa950340a56492565ff2a3a5c",
+            .hash = "wimble-0.1.0-EjJja4RUdgBupfAbDp1b-GbFBgPSPB_wj72udr2GeYo-",
         },
         .zstd = .{
             .url = "https://github.com/facebook/zstd/releases/download/v1.5.7/zstd-1.5.7.tar.gz",
