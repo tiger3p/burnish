@@ -1,5 +1,5 @@
 //! Shared diagnostics, strict JSON extractors, scalar/geo/source parsers,
-//! and per-request compilation state for Burnish Query DSL v2 (`DESIGN-QUERY-DSL`).
+//! and per-request compilation state for Burnish Query DSL (`DESIGN-QUERY-DSL`).
 //!
 //! Strictly depends ONLY on `std`, `../client.zig`, and `../json_fmt.zig`
 //! (zero `src/core/` or `src/product/` imports).
@@ -838,7 +838,7 @@ pub const StageAlias = struct {
     where_cond: ?u32 = null,
 };
 
-/// Single-request DSL v2 compiler state backed by request scratch arena `sa`.
+/// Single-request DSL compiler state backed by request scratch arena `sa`.
 pub const Compiler = struct {
     sa: A,
     allow_relations: bool = true,

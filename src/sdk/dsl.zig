@@ -1,4 +1,4 @@
-//! Burnish Query DSL v2 -> `burnish_client` Canonical Compiler (`DESIGN-QUERY-DSL`).
+//! Burnish Query DSL -> `burnish_client` Canonical Compiler (`DESIGN-QUERY-DSL`).
 //!
 //! Single-SSOT declarative DSL shared across `burnish_client`, `burnish-http`,
 //! `c_client`, and `burnish remote/admin`. Strictly depends ONLY on `std`,
@@ -908,7 +908,7 @@ pub fn parseBulkItemValue(
     return .{ .header = header, .body = .{ .object = .{ .entries = entries } } };
 }
 
-test "DSL v2 compiles all 4 orthogonal blocks (Pipeline, Predicate, Expression, Retrieve) without wire indices" {
+test "DSL compiles all 4 orthogonal blocks (Pipeline, Predicate, Expression, Retrieve) without wire indices" {
     const a = std.testing.allocator;
     const dsl_json =
         \\{
@@ -1032,7 +1032,7 @@ test "DSL v2 compiles all 4 orthogonal blocks (Pipeline, Predicate, Expression, 
     try std.testing.expect(saw_u64_max);
 }
 
-test "DSL v2 compiles OR(local, relation) to relation_ref, recursive positions, recursive json_nested, and inline rel" {
+test "DSL compiles OR(local, relation) to relation_ref, recursive positions, recursive json_nested, and inline rel" {
     const a = std.testing.allocator;
     const raw =
         \\{
@@ -1105,11 +1105,11 @@ test "DSL v2 compiles OR(local, relation) to relation_ref, recursive positions, 
     try std.testing.expect(saw_nested);
 }
 
-test "DSL v2 enforces scope rules, let cycle detection, depth limits, legacy v1 rejection, and exact Diagnostics" {
+test "DSL enforces scope rules, let cycle detection, depth limits, unknown key rejection, and exact Diagnostics" {
     const a = std.testing.allocator;
     var diag: Diagnostic = .{};
 
-    // 1. Legacy v1 keys MUST be rejected cleanly.
+    // 1. Unknown top-level keys and operators MUST be rejected cleanly.
     try std.testing.expectError(error.InvalidDsl, parseSearchRequestWithDiag(a, "{\"analytics\":{\"fields\":[]}}", &diag));
     try std.testing.expectEqualStrings("analytics", diag.path());
     try std.testing.expectError(error.InvalidDsl, parseSearchRequestWithDiag(a, "{\"_source\":true}", &diag));
@@ -1217,7 +1217,7 @@ test "DSL v2 enforces scope rules, let cycle detection, depth limits, legacy v1 
     try std.testing.expectEqualStrings("title", gopts.source.?.includes[0]);
     try std.testing.expectError(error.InvalidDsl, parseGetEntityOptionsJson(arena.allocator(), a, "{\"_source\":true}"));
 
-    // 8. `parseByQueryRequest` compiles v2 `filter` + `relation` + direct `patch_body` seamlessly.
+    // 8. `parseByQueryRequest` compiles `filter` + `relation` + direct `patch_body` seamlessly.
     var byq = try parseByQueryRequest(a, @splat(1), @splat(2), true, "{\"kinds\":[\"article\"],\"query\":{\"match\":{\"field\":\"body\",\"text\":\"old\"}},\"filter\":{\"relation\":{\"field\":\"author_id\",\"targets\":[\"users\"]}},\"patch\":{\"fields\":{\"archived\":true}}}", null);
     defer byq.deinit();
     try std.testing.expect(byq.input.relations.root != null);
@@ -1225,7 +1225,7 @@ test "DSL v2 enforces scope rules, let cycle detection, depth limits, legacy v1 
     try std.testing.expect(byq.input.patch_body.len != 0);
 }
 
-test "DSL v2 regression guards: empty bool, memoized let DAG, unused let rollback, bool filter+should, alias where_cond" {
+test "DSL regression guards: empty bool, memoized let DAG, unused let rollback, bool filter+should, alias where_cond" {
     const a = std.testing.allocator;
 
     // 1. Empty `bool` inside `or`/`not`/`and` MUST NOT panic (`match_all` cleanly),
@@ -1358,7 +1358,7 @@ test "DSL v2 regression guards: empty bool, memoized let DAG, unused let rollbac
     }
 }
 
-test "DSL v2 AggTree compiles all 12 Wimble Core aggregation kinds, nested sub-aggs, scripted_metric, and pipelines" {
+test "DSL AggTree compiles all 12 Wimble Core aggregation kinds, nested sub-aggs, scripted_metric, and pipelines" {
     const a = std.testing.allocator;
     var diag: Diagnostic = .{};
     var sb = parseSearchRequestWithDiag(
@@ -1448,7 +1448,7 @@ test "DSL v2 AggTree compiles all 12 Wimble Core aggregation kinds, nested sub-a
     ));
 }
 
-test "DSL v2 Phase 4 inner_hits, nested aggs, multi-stage prefetch rescore, score_threshold, and mmr" {
+test "DSL inner_hits, nested aggs, multi-stage prefetch rescore, score_threshold, and mmr" {
     const a = std.testing.allocator;
     var diag = Diagnostic{};
     var sb = parseSearchRequestWithDiag(

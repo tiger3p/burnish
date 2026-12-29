@@ -49,7 +49,7 @@ interface JsonCodeEditorProps {
 }
 
 const DSL_COMPLETIONS: Completion[] = [
-  // Pipeline top-level keys (Burnish Query DSL v2)
+  // Pipeline top-level keys (Burnish Query DSL)
   { label: 'kinds', type: 'property', detail: 'Target collections' },
   { label: 'mode', type: 'property', detail: 'nrt | fresh | {at_least}' },
   { label: 'let', type: 'property', detail: 'Reusable named expressions' },

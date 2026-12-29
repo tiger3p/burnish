@@ -6,7 +6,7 @@
 //! - Rejects unknown keys, duplicate keys, tab indentation, malformed sizes/addresses/hex,
 //!   and contradictory security fields strictly.
 //! - Supports both `burnish.yaml` (new node-infrastructure format without `sources` or
-//!   manual 64-bit shard hash ranges) and legacy `.json` configs (100% backwards-compatible),
+//!   manual 64-bit shard hash ranges) and `.json` configs,
 //!   with uniform `BURNISH_*` environment variable overrides.
 const std = @import("std");
 const builtin = @import("builtin");
@@ -74,7 +74,7 @@ pub fn detectFormat(path_opt: ?[]const u8, raw: []const u8) Format {
     return .yaml;
 }
 
-/// Load a `serve.Config` from an optional config file path (`.yaml`, `.yml`, or legacy `.json`)
+/// Load a `serve.Config` from an optional config file path (`.yaml`, `.yml`, or `.json`)
 /// overlaid with `BURNISH_*` environment variables.
 pub fn loadFromFileAndEnv(a: A, io: std.Io, path_opt: ?[]const u8, env: EnvLookup) !LoadedConfig {
     if (path_opt) |path| {

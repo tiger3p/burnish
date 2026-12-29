@@ -1,8 +1,8 @@
-# Burnish Query DSL v2 및 분산 쿼리 실행 설계
+# Burnish Query DSL 및 분산 쿼리 실행 설계
 
 문서 ID: `DESIGN-QUERY-DSL` · 층위: 구현 설계
 
-소유 범위: Burnish의 단일 정본 JSON Query DSL v2 문법, 4개 직교 대수(`Pipeline` · `Predicate` · `Expression` · `Retrieve`)의 의미론과 컴파일 규칙, 외부 네이티브 프로토콜의 확장 framing, 분산 HLC 실행·집계·조인·벡터·중첩 JSON·적재 계약.
+소유 범위: Burnish의 단일 정본 JSON Query DSL 문법, 4개 직교 대수(`Pipeline` · `Predicate` · `Expression` · `Retrieve`)의 의미론과 컴파일 규칙, 외부 네이티브 프로토콜의 확장 framing, 분산 HLC 실행·집계·조인·벡터·중첩 JSON·적재 계약.
 
 선행 정의:
 - 제품 요구: [제품 계약](../product/requirements.md)
@@ -14,7 +14,7 @@
 
 ## 1. 설계 철학과 불변 계약
 
-Burnish Query DSL v2는 와이어 IR(`values.Plan`, `relations.Plan`, `positions.Query`, `json_nested`)의 정수 인덱스 조립 구조를 사용자 표면에서 완전히 제거하고, **4개의 직교 빌딩블록**으로 전체 검색·벡터·관계·집계 기능을 통일한다.
+Burnish Query DSL은 와이어 IR(`values.Plan`, `relations.Plan`, `positions.Query`, `json_nested`)의 정수 인덱스 조립 구조를 사용자 표면에서 완전히 제거하고, **4개의 직교 빌딩블록**으로 전체 검색·벡터·관계·집계 기능을 통일한다.
 
 1. **Schema-First 단일 태그 규칙**: 모든 연산자는 `{ "<verb>": <spec> }` 단일 키 객체로 표현하며, 사용자 필드명은 항상 값(`"field": "title"`)으로만 등장한다. Elasticsearch의 동적 키 맵(`{"term": {"title": "a"}}`)을 금지해 JSON Schema·OpenAPI·TypeScript·정적 진단 경로의 모호함을 0으로 유지한다.
 2. **선언적 외부, 비재귀 평면 DAG 내부**: [src/sdk/dsl.zig](../../src/sdk/dsl.zig) 단일 SSOT 컴파일러가 선언적·재귀적 JSON을 검증·컴파일해 기존의 안전한 비재귀 바이너리 DAG([query.zig](../../src/protocol/search/query.zig), [values.zig](../../src/protocol/search/values.zig), [relations.zig](../../src/protocol/search/relations.zig), [window.zig](../../src/protocol/search/window.zig))로 하강한다. `dsl.zig`는 `wimble`·`src/product/`를 import하지 않는다.
@@ -28,7 +28,7 @@ Burnish Query DSL v2는 와이어 IR(`values.Plan`, `relations.Plan`, `positions
 
 ## 2. 4개 직교 빌딩블록 문법 (단일 정본)
 
-구버전 와이어 노출 문법(`analytics` 래퍼, 정수 인덱스 `field:0`/`stage:0`/`slot:0`/`computed:0`, 중복 `_source` 별칭)은 단일 정본 원칙에 따라 제거하고 아래 4개 블록으로 통일한다.
+와이어 IR의 정수 인덱스(`field:0`/`stage:0`/`slot:0`/`computed:0`)를 노출하지 않고 아래 4개 블록으로 통일한다.
 
 ### 2.1 Pipeline (최상위 검색 요청)
 

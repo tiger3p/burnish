@@ -1,5 +1,5 @@
 //! Expression, `let`, `score`, `sort`, `collapse`, `select`, `aggs`, `suggest`,
-//! relation reduction (`rel`), and pure-value `cmp` compiler for Burnish Query DSL v2.
+//! relation reduction (`rel`), and pure-value `cmp` compiler for Burnish Query DSL.
 const std = @import("std");
 const common = @import("common.zig");
 const pred_mod = @import("pred.zig");

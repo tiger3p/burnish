@@ -1160,7 +1160,7 @@ test "ClusterNode DX-2 burnish-http REST/JSON Gateway full E2E (PUT/PATCH/DELETE
         try std.testing.expectEqual(@as(u16, 200), rs.status);
         try std.testing.expect(std.mem.indexOf(u8, rs.body, "\"count\":2") != null);
 
-        // Hybrid candidate_window RRF search via HTTP JSON DSL v2
+        // Hybrid candidate_window RRF search via HTTP JSON DSL
         const win_body =
             \\{
             \\  "kinds": ["art"],
@@ -2395,7 +2395,7 @@ test "Q-EXT live 2-shard ClusterNode + burnish-http E2E: math/decay/if scoring, 
         try std.testing.expectEqual(@as(u16, 200), rd.status);
     }
 
-    // 1. Exhaustive Q-EXT search over HTTP JSON DSL v2
+    // 1. Exhaustive Q-EXT search over HTTP JSON DSL
     const qext_dsl =
         \\{
         \\  "kinds": ["product"],

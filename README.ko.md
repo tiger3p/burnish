@@ -192,7 +192,7 @@ zig build test-raft-dst -Dseeds=100 -Dhost-seeds=32
 - [`docs/benchmarks.ko.md`](docs/benchmarks.ko.md) ([English](docs/benchmarks.md)): 전문 검색, 동적 관계 조인, Multi-Raft, 벡터, 집계 실측과 뒤처지는 구간, 아직 측정하지 못한 범위
 - [`ARCHITECTURE.md`](ARCHITECTURE.md): 시스템 계층, Multi-Raft/HLC, Wimble 통합, 디렉토리 맵
 - [`docs/QUICKSTART.md`](docs/QUICKSTART.md) · [`docs/RUN.md`](docs/RUN.md): 클러스터 기동, `burnish.yaml`, TLS, IAM, 백업, 암호화, 메트릭
-- [`docs/design/query-dsl.md`](docs/design/query-dsl.md): Query DSL v2 (전문·벡터·하이브리드·관계 조인·스코어링·집계)
+- [`docs/design/query-dsl.md`](docs/design/query-dsl.md): Query DSL (전문·벡터·하이브리드·관계 조인·스코어링·집계)
 - [`docs/architecture/multiraft.md`](docs/architecture/multiraft.md) · [`docs/contracts/client.md`](docs/contracts/client.md)
 - [`CHANGELOG.md`](CHANGELOG.md) · [`CONTRIBUTING.md`](CONTRIBUTING.md) · [`SECURITY.md`](SECURITY.md)
 

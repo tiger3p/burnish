@@ -1,4 +1,4 @@
-//! Burnish Query DSL v2 — Aggregation Compiler (flat `values.Aggregate` + Wimble Core `agg_tree.Request`).
+//! Burnish Query DSL — Aggregation Compiler (flat `values.Aggregate` + Wimble Core `agg_tree.Request`).
 //!
 //! Pure SDK module: zero `src/core/` or `src/product/` imports.
 const std = @import("std");

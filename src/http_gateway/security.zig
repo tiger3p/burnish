@@ -76,7 +76,7 @@ pub const Permissions = struct {
     read: bool = true,
     write: bool = false,
     /// Optional explicit delete permission; when `null`, inherits `write` for
-    /// backwards compatibility with existing static gateway token configs.
+    /// concise static gateway token configs.
     delete: ?bool = null,
     admin: bool = false,
 

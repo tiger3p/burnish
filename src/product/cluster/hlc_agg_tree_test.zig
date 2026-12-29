@@ -3,7 +3,7 @@
 //! Exercises 100% of Wimble Core's aggregation engine across a real 3-node TLS
 //! `ClusterNode` (Node 1 = 0 local shards remote coordinator -> 100% `op = 14`
 //! RPC fan-out; Node 2 = local shards coordinator; Node 3 = voter replica) through
-//! Burnish Query DSL v2 (`sdk.dsl.parseSearchRequest`) -> native protocol TLV
+//! Burnish Query DSL (`sdk.dsl.parseSearchRequest`) -> native protocol TLV
 //! (`Search ext 3` / `SearchResult ext 2`) -> `sdk.result_json.writeSearchResult`:
 //!
 //! 1. All 12 Core agg kinds (`stats` extended + `stats.of` expression bytecode,

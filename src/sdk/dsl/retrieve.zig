@@ -1,5 +1,5 @@
 //! Retrieval algebra compiler (`vector`, `lexical`, multi-branch `fuse`, `rerank`)
-//! for Burnish Query DSL v2 (`DESIGN-QUERY-DSL §2.4`).
+//! for Burnish Query DSL (`DESIGN-QUERY-DSL §2.4`).
 const std = @import("std");
 const common = @import("common.zig");
 const expr_mod = @import("expr.zig");

@@ -91,7 +91,7 @@ test "ZS-360: examples/product fixtures parse strictly against production DSL, J
     const io = std.testing.io;
     const yaml_config = @import("yaml_config.zig");
 
-    // 1. examples/product/search.json parses cleanly through Query DSL v2 (`mode: "fresh"`).
+    // 1. examples/product/search.json parses cleanly through Query DSL (`mode: "fresh"`).
     {
         const raw = try client_config.readFileBounded(a, io, "examples/product/search.json", 64 * 1024);
         defer a.free(raw);

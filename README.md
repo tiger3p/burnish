@@ -192,7 +192,7 @@ zig build test-raft-dst -Dseeds=100 -Dhost-seeds=32
 - [`docs/benchmarks.md`](docs/benchmarks.md) ([한국어](docs/benchmarks.ko.md)): Full-text, relational join, Multi-Raft, vector, and aggregation measurements, areas behind, and unmeasured limits
 - [`ARCHITECTURE.md`](ARCHITECTURE.md): System layers, Multi-Raft/HLC, Wimble integration, and source map
 - [`docs/QUICKSTART.md`](docs/QUICKSTART.md) · [`docs/RUN.md`](docs/RUN.md): Cluster setup, `burnish.yaml`, TLS, IAM, backups, encryption, and metrics
-- [`docs/design/query-dsl.md`](docs/design/query-dsl.md): Query DSL v2 (lexical, vector, hybrid, relations, scoring, aggregations)
+- [`docs/design/query-dsl.md`](docs/design/query-dsl.md): Query DSL (lexical, vector, hybrid, relations, scoring, aggregations)
 - [`docs/architecture/multiraft.md`](docs/architecture/multiraft.md) · [`docs/contracts/client.md`](docs/contracts/client.md)
 - [`CHANGELOG.md`](CHANGELOG.md) · [`CONTRIBUTING.md`](CONTRIBUTING.md) · [`SECURITY.md`](SECURITY.md)
 

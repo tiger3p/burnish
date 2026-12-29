@@ -1,4 +1,4 @@
-//! Predicate algebra compiler for Burnish Query DSL v2 (`DESIGN-QUERY-DSL §2.2 & §2.5`).
+//! Predicate algebra compiler for Burnish Query DSL (`DESIGN-QUERY-DSL §2.2 & §2.5`).
 //!
 //! Compiles recursive, Schema-First JSON predicates into flat validated wire DAGs
 //! (`QueryPlan`, `PositionsQuery`, `JsonNested`, `relations.Plan`, `include.Spec`).
@@ -1277,8 +1277,6 @@ pub fn compilePredicate(
         dis_max,
         boost,
         constant_score,
-        boolean,
-        numeric_range,
     };
     const pt = std.meta.stringToEnum(PredicateTag, tag) orelse {
         common.recordDiag("unknown query operator '{s}'", .{tag});
@@ -1298,14 +1296,6 @@ pub fn compilePredicate(
         .geo_box, .geo_distance, .geo_polygons, .geo_shape, .ip_range, .point_range, .json_path, .json_nested => try compileSpatialAndStructuredPredicate(c, dag, tag, body, ctx, depth),
         .cmp, .relation => try compileValueOrRelationPredicate(c, dag, tag, body, ctx, depth),
         .@"and", .@"or", .not, .@"bool", .dis_max, .boost, .constant_score => try compileCompoundPredicate(c, dag, tag, body, ctx, can_lift, depth),
-        .boolean => {
-            common.recordDiag("legacy operator 'boolean' was replaced by 'bool' in Burnish Query DSL v2", .{});
-            return error.InvalidDsl;
-        },
-        .numeric_range => {
-            common.recordDiag("legacy operator 'numeric_range' was replaced by schema-inferred 'range' in Burnish Query DSL v2", .{});
-            return error.InvalidDsl;
-        },
     };
 }
 
