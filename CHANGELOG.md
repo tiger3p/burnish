@@ -2,6 +2,11 @@
 
 All notable changes to Burnish are documented in this file.
 
+## [0.2.4] - 2026-12-30
+
+### Fixed
+- **macOS `burnish-client` wheel architecture tag under `universal2` Python**: Normalize the macOS wheel platform tag in `bindings/python/setup.py` from `platform.machine()` (`arm64` / `x86_64`) rather than preserving `universal2` from framework Python installs, so `delocate-wheel` verifies and packages single-arch `libburnish_client.dylib` cleanly on `darwin-arm64` release runners.
+
 ## [0.2.3] - 2026-12-30
 
 ### Fixed

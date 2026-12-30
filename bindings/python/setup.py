@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import platform
 import sys
 from pathlib import Path
 from setuptools import Distribution, setup
@@ -45,10 +46,9 @@ if _bdist_wheel is not None:
             if _has_bundled_native_lib():
                 if sys.platform == "darwin" and plat.startswith("macosx_"):
                     target_ver = os.environ.get("MACOSX_DEPLOYMENT_TARGET", "14.0").replace(".", "_")
-                    if plat.endswith("_arm64"):
-                        plat = f"macosx_{target_ver}_arm64"
-                    elif plat.endswith("_x86_64"):
-                        plat = f"macosx_{target_ver}_x86_64"
+                    machine = platform.machine().lower()
+                    arch = "arm64" if machine in ("arm64", "aarch64") else "x86_64"
+                    plat = f"macosx_{target_ver}_{arch}"
                 # Pure ctypes ABI (works across all Python 3.9+ interpreters on this OS/arch).
                 return ("py3", "none", plat)
             return ("py3", "none", "any")

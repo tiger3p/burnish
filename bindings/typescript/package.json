@@ -1,6 +1,6 @@
 {
   "name": "@burnish/client-ffi",
-  "version": "0.2.3",
+  "version": "0.2.4",
   "private": true,
   "type": "module",
   "description": "Experimental runtime-agnostic TypeScript FFI adapter interface for libburnish_client",

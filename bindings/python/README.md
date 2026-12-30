@@ -11,7 +11,7 @@ Self-contained binary wheels (bundling `libburnish_client` + OpenSSL) are attach
 
 ```sh
 # Install directly from GitHub Releases (or `pip install burnish-client` when published on PyPI)
-pip install --find-links https://github.com/tiger3p/burnish/releases/expanded_assets/v0.2.3 burnish-client
+pip install --find-links https://github.com/tiger3p/burnish/releases/expanded_assets/v0.2.4 burnish-client
 ```
 
 ## Quick Example (with `burnish up`)

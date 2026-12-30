@@ -1,6 +1,6 @@
 {
   "name": "burnish-mcp",
-  "version": "0.2.3",
+  "version": "0.2.4",
   "description": "Zero-dependency MCP stdio server for Burnish (Hybrid RAG, Multi-Hop ACL Joins, Atomic CRUD)",
   "license": "MIT",
   "type": "module",
