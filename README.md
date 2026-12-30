@@ -106,12 +106,16 @@ brew install tiger3p/tap/burnish
 BURNISH_ADMIN_PASSWORD='ChangeMe!2026' burnish up
 ```
 
+*(If Homebrew prompts to trust the third-party tap, run `brew trust tiger3p/tap` once. You can also run it in the background with `brew services start burnish`.)*
+
 **Shell installer (`~/.local`):**
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/tiger3p/burnish/main/scripts/install.sh | sh
 BURNISH_ADMIN_PASSWORD='ChangeMe!2026' ~/.local/bin/burnish up
 ```
+
+*(Linux binaries use the system `libssl3`; macOS binaries require OpenSSL 3 via `brew install openssl@3`.)*
 
 **Container (`Docker`, prebuilt `amd64` / `arm64` image):**
 
@@ -120,6 +124,14 @@ docker run --rm -p 8080:8080 \
   -e BURNISH_ADMIN_PASSWORD='ChangeMe!2026' \
   ghcr.io/tiger3p/burnish:latest
 ```
+
+**Python client (`burnish-client`, prebuilt wheel with bundled `libburnish_client`):**
+
+```sh
+pip install --find-links https://github.com/tiger3p/burnish/releases/expanded_assets/v0.2.5 burnish-client
+```
+
+See [`bindings/python/README.md`](bindings/python/README.md) for `Client.from_client_json("burnish-data")` usage.
 
 `burnish up` initializes `./burnish-data` (internal ECDSA P-256 TLS certificates, `burnish.yaml`, and a ready-to-use native SDK `client.json`) and starts the node, REST API, bundled `bmo-ko` tokenizer plugin, and Admin Console at **`http://127.0.0.1:8080/`** (`admin` / `ChangeMe!2026`; pass `--no-auth` for open local HTTP testing).
 

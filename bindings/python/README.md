@@ -4,9 +4,9 @@ Thin standard-library `ctypes` SDK over the native `libburnish_client` C ABI (`i
 Zero external Python runtime dependencies; TLS framing, routing, backpressure, `RequestKey` idempotency,
 and `outcome_unknown` semantics are delegated directly to `libburnish_client`.
 
-## Install Prebuilt Wheel (Zero Zig / C Compiler Required)
+## Install prebuilt wheel
 
-Self-contained binary wheels (bundling `libburnish_client` + OpenSSL) are attached to each
+Self-contained binary wheels (bundling `libburnish_client` and OpenSSL 3) are attached to each
 [GitHub Release](https://github.com/tiger3p/burnish/releases) for **macOS arm64**, **Linux x86_64**, and **Linux arm64**:
 
 ```sh

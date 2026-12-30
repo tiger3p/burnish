@@ -106,12 +106,16 @@ brew install tiger3p/tap/burnish
 BURNISH_ADMIN_PASSWORD='ChangeMe!2026' burnish up
 ```
 
+*(Homebrew가 서드파티 Tap 신뢰 확인을 요구하면 `brew trust tiger3p/tap`을 한 번 실행해 주세요. 백그라운드 서비스로는 `brew services start burnish`로 띄울 수 있습니다.)*
+
 **셸 설치 스크립트 (`~/.local`):**
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/tiger3p/burnish/main/scripts/install.sh | sh
 BURNISH_ADMIN_PASSWORD='ChangeMe!2026' ~/.local/bin/burnish up
 ```
+
+*(Linux 바이너리는 시스템 `libssl3`로 바로 실행되며, macOS 바이너리는 `brew install openssl@3`가 필요합니다.)*
 
 **컨테이너 (`Docker`, 프리빌트 `amd64` / `arm64` 이미지):**
 
@@ -120,6 +124,14 @@ docker run --rm -p 8080:8080 \
   -e BURNISH_ADMIN_PASSWORD='ChangeMe!2026' \
   ghcr.io/tiger3p/burnish:latest
 ```
+
+**Python 클라이언트 (`burnish-client`, `libburnish_client` 내장 프리빌트 휠):**
+
+```sh
+pip install --find-links https://github.com/tiger3p/burnish/releases/expanded_assets/v0.2.5 burnish-client
+```
+
+`Client.from_client_json("burnish-data")` 사용 예시는 [`bindings/python/README.md`](bindings/python/README.md)를 참고해 주세요.
 
 `burnish up`은 `./burnish-data` 폴더에 자체 ECDSA P-256 TLS 인증서, `burnish.yaml`, 네이티브 SDK용 `client.json`을 자동으로 준비하고 노드·REST API·번들 `bmo-ko` 한국어 플러그인·Admin Console(**`http://127.0.0.1:8080/`**, `admin` / `ChangeMe!2026`)을 한 프로세스로 띄웁니다(로컬 무인증 HTTP 실험은 `burnish up --no-auth`).
 
