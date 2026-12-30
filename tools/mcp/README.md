@@ -28,6 +28,24 @@ Thin, zero-dependency Model Context Protocol (MCP) stdio server over `burnish-ht
 
 ## Claude Desktop / Cursor / Claude Code Configuration
 
+Using `npx` (published on npm as `burnish-mcp`):
+
+```json
+{
+  "mcpServers": {
+    "burnish": {
+      "command": "npx",
+      "args": ["-y", "burnish-mcp"],
+      "env": {
+        "BURNISH_HTTP_URL": "http://127.0.0.1:8080"
+      }
+    }
+  }
+}
+```
+
+Or if installed via Homebrew / `install.sh` (which installs `burnish-mcp` on `PATH`), set `"command": "burnish-mcp"` with `"args": []`, or point directly to a source checkout:
+
 ```json
 {
   "mcpServers": {
