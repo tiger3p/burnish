@@ -4,6 +4,15 @@ on:
   push:
     tags: ["v*"]
   workflow_dispatch:
+    inputs:
+      publish_npm:
+        description: "Publish tools/mcp (burnish-mcp) to npm (skips Docker/tarball rebuild)"
+        type: boolean
+        default: false
+      publish_pypi_tag:
+        description: "Publish existing GitHub Release wheels/sdist (e.g. v0.2.5) to PyPI via OIDC (skips Docker/tarball rebuild)"
+        type: string
+        default: ""
 
 permissions:
   contents: read
@@ -12,6 +21,7 @@ permissions:
 jobs:
   docker-build:
     name: Docker (${{ matrix.platform }})
+    if: github.event_name != 'workflow_dispatch' || (!inputs.publish_npm && inputs.publish_pypi_tag == '')
     runs-on: ${{ matrix.runner }}
     strategy:
       fail-fast: false
@@ -156,6 +166,7 @@ jobs:
 
   packages:
     name: Tarball & Wheel (${{ matrix.target }})
+    if: github.event_name != 'workflow_dispatch' || (!inputs.publish_npm && inputs.publish_pypi_tag == '')
     runs-on: ${{ matrix.runner }}
     strategy:
       fail-fast: false
@@ -384,17 +395,80 @@ jobs:
   publish-pypi:
     name: Publish Python Wheels to PyPI (OIDC)
     needs: packages
-    if: startsWith(github.ref, 'refs/tags/v') && vars.PYPI_TRUSTED_PUBLISHING == 'true'
+    if: |
+      always() &&
+      vars.PYPI_TRUSTED_PUBLISHING == 'true' &&
+      (
+        (startsWith(github.ref, 'refs/tags/v') && needs.packages.result == 'success') ||
+        (github.event_name == 'workflow_dispatch' && inputs.publish_pypi_tag != '')
+      )
     runs-on: ubuntu-latest
     permissions:
+      contents: read
       id-token: write
     steps:
-      - name: Download Python wheels & sdist
+      - name: Download Python wheels & sdist from workflow artifacts (tag release)
+        if: startsWith(github.ref, 'refs/tags/v')
         uses: actions/download-artifact@v4
         with:
           path: dist
           pattern: wheels-*
           merge-multiple: true
 
+      - name: Download Python wheels & sdist from existing GitHub Release (workflow_dispatch)
+        if: github.event_name == 'workflow_dispatch' && inputs.publish_pypi_tag != ''
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REL_TAG: ${{ inputs.publish_pypi_tag }}
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          gh release download "${REL_TAG}" -R "${GITHUB_REPOSITORY}" \
+            -p 'burnish_client-*.whl' \
+            -p 'burnish_client-*.tar.gz' \
+            -D dist
+          ls -la dist
+
       - name: Publish to PyPI via Trusted Publishing
         uses: pypa/gh-action-pypi-publish@release/v1
+        with:
+          skip-existing: true
+
+  publish-npm:
+    name: Publish burnish-mcp to npm
+    if: |
+      startsWith(github.ref, 'refs/tags/v') ||
+      (github.event_name == 'workflow_dispatch' && inputs.publish_npm)
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          registry-url: "https://registry.npmjs.org"
+
+      - name: Publish tools/mcp (burnish-mcp)
+        working-directory: tools/mcp
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+        run: |
+          set -euo pipefail
+          if [ -z "${NODE_AUTH_TOKEN:-}" ]; then
+            echo "NPM_TOKEN secret not set; skipping npm publish."
+            exit 0
+          fi
+          VER="$(node -p 'require("./package.json").version')"
+          if [[ "${GITHUB_REF}" == refs/tags/v* ]] && [ "${VER}" != "${GITHUB_REF_NAME#v}" ]; then
+            echo "tools/mcp/package.json version (${VER}) does not match tag (${GITHUB_REF_NAME})" >&2
+            exit 1
+          fi
+          if npm view "burnish-mcp@${VER}" version >/dev/null 2>&1; then
+            echo "burnish-mcp@${VER} is already published on npm; skipping."
+            exit 0
+          fi
+          npm publish --provenance --access public
