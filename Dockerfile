@@ -6,7 +6,7 @@
 #   docker run --rm -p 8080:8080 -e BURNISH_ADMIN_PASSWORD='ChangeMe!2026' burnish:latest
 #
 # Stage 1: Build separated TypeScript + React + Vite Admin Console SPA (`ui/dist`).
-FROM node:22-alpine AS ui-builder
+FROM --platform=$BUILDPLATFORM node:22-alpine AS ui-builder
 
 WORKDIR /ui
 COPY ui/package.json ui/package-lock.json ./
@@ -102,7 +102,8 @@ COPY src ./src
 
 ARG ZIG_OPTIMIZE=ReleaseFast
 ARG ZIG_STRIP=true
-RUN zig build -j1 -Doptimize="${ZIG_OPTIMIZE}" -Dstrip="${ZIG_STRIP}" --prefix /out
+ARG ZIG_JOBS=1
+RUN zig build -j"${ZIG_JOBS}" -Doptimize="${ZIG_OPTIMIZE}" -Dstrip="${ZIG_STRIP}" --prefix /out
 
 # Stage 2c: Optional bundled `bmo-ko` external tokenizer plugin (`libburnish_bmo_ko.so` + `libbmo.so`).
 # Independent stage so `src/` edits never re-download or rebuild the Korean model plugin.
@@ -110,6 +111,7 @@ RUN zig build -j1 -Doptimize="${ZIG_OPTIMIZE}" -Dstrip="${ZIG_STRIP}" --prefix /
 FROM zig-base AS bmo-plugin-builder
 ARG TARGETARCH
 ARG ZIG_OPTIMIZE=ReleaseFast
+ARG ZIG_JOBS=1
 ARG WITH_BMO_KO=true
 WORKDIR /plugin
 COPY plugins/bmo-ko ./
@@ -140,7 +142,7 @@ RUN set -eux; \
         rm -rf "/tmp/${KEY}" "/tmp/${KEY}.tar.gz"; \
       done; \
       rm -rf /tmp/bmo-ko /tmp/bmo-ko.tar.gz; \
-      zig build -j1 -Doptimize="${ZIG_OPTIMIZE}" --prefix /tmp/bmo-out; \
+      zig build -j"${ZIG_JOBS}" -Doptimize="${ZIG_OPTIMIZE}" --prefix /tmp/bmo-out; \
       cp -a /tmp/bmo-out/lib/libburnish_bmo_ko.so /tmp/bmo-out/lib/libbmo.so /out/lib/burnish/plugins/; \
       rm -rf /tmp/bmo-out; \
     fi
