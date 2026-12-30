@@ -128,10 +128,18 @@ docker run --rm -p 8080:8080 \
 **Python 클라이언트 (`burnish-client`, `libburnish_client` 내장 프리빌트 휠):**
 
 ```sh
-pip install --find-links https://github.com/tiger3p/burnish/releases/expanded_assets/v0.2.5 burnish-client
+pip install burnish-client
 ```
 
 `Client.from_client_json("burnish-data")` 사용 예시는 [`bindings/python/README.md`](bindings/python/README.md)를 참고해 주세요.
+
+**MCP 서버 (`burnish-mcp`, Claude · Cursor 연동):**
+
+```sh
+npx -y burnish-mcp
+```
+
+클라이언트 설정 방법은 [`tools/mcp/README.md`](tools/mcp/README.md)를 참고해 주세요.
 
 `burnish up`은 `./burnish-data` 폴더에 자체 ECDSA P-256 TLS 인증서, `burnish.yaml`, 네이티브 SDK용 `client.json`을 자동으로 준비하고 노드·REST API·번들 `bmo-ko` 한국어 플러그인·Admin Console(**`http://127.0.0.1:8080/`**, `admin` / `ChangeMe!2026`)을 한 프로세스로 띄웁니다(로컬 무인증 HTTP 실험은 `burnish up --no-auth`).
 

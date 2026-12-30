@@ -128,10 +128,18 @@ docker run --rm -p 8080:8080 \
 **Python client (`burnish-client`, prebuilt wheel with bundled `libburnish_client`):**
 
 ```sh
-pip install --find-links https://github.com/tiger3p/burnish/releases/expanded_assets/v0.2.5 burnish-client
+pip install burnish-client
 ```
 
 See [`bindings/python/README.md`](bindings/python/README.md) for `Client.from_client_json("burnish-data")` usage.
+
+**MCP server (`burnish-mcp` for Claude / Cursor):**
+
+```sh
+npx -y burnish-mcp
+```
+
+See [`tools/mcp/README.md`](tools/mcp/README.md) for client configuration.
 
 `burnish up` initializes `./burnish-data` (internal ECDSA P-256 TLS certificates, `burnish.yaml`, and a ready-to-use native SDK `client.json`) and starts the node, REST API, bundled `bmo-ko` tokenizer plugin, and Admin Console at **`http://127.0.0.1:8080/`** (`admin` / `ChangeMe!2026`; pass `--no-auth` for open local HTTP testing).
 

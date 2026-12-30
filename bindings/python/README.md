@@ -6,12 +6,12 @@ and `outcome_unknown` semantics are delegated directly to `libburnish_client`.
 
 ## Install prebuilt wheel
 
-Self-contained binary wheels (bundling `libburnish_client` and OpenSSL 3) are attached to each
+Self-contained binary wheels (bundling `libburnish_client` and OpenSSL 3) are published on
+[PyPI](https://pypi.org/project/burnish-client/) and attached to each
 [GitHub Release](https://github.com/tiger3p/burnish/releases) for **macOS arm64**, **Linux x86_64**, and **Linux arm64**:
 
 ```sh
-# Install directly from GitHub Releases (or `pip install burnish-client` when published on PyPI)
-pip install --find-links https://github.com/tiger3p/burnish/releases/expanded_assets/v0.2.5 burnish-client
+pip install burnish-client
 ```
 
 ## Quick Example (with `burnish up`)
