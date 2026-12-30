@@ -37,7 +37,7 @@ ES_BIN = os.path.join(ES_HOME, "bin/elasticsearch")
 LOADGEN_BIN = os.environ.get("BURNISH_LOADGEN_BIN", "/tmp/p2_http_loadgen")
 OUT_JSON = bc.default_out("p3_relations_results.json")
 
-BURNISH_HTTP_PORT = 18081
+BURNISH_HTTP_PORT = int(os.environ.get("BURNISH_HTTP_PORT", "0")) or bc.free_port()
 ES_HTTP_PORT = 19201
 ES_TRANSPORT_PORT = 19301
 

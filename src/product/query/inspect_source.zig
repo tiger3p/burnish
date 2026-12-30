@@ -805,7 +805,7 @@ fn evaluateInnerHitsForHit(
         var row_bytes: std.ArrayList([]const u8) = .empty;
         try row_bytes.ensureTotalCapacity(sa, jrow.len());
         for (0..jrow.len()) |ri| {
-            const ev = try jrow.events(ri);
+            const ev = try jrow.events(sa, ri);
             row_bytes.appendAssumeCapacity(ev.bytesSlice());
             try ps.eval.?.collectMatches(sa, ev, @intCast(ri), &matches);
         }

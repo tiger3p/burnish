@@ -25,13 +25,13 @@ fn adviseDontNeed(slice: []const u8) void {
 }
 
 fn adviseColdSegments(snapshot: *const Snapshot) void {
-    // Only `binary_map` (the `_key` column) is scanned during `prepareNativeKeys`.
+    // Only `binary_file` (the `_key` column) is scanned during `prepareNativeKeys`.
     // Leaving untouched segment files (`.store`, `.pos`, `.term`, `.idx`, ...) in
     // the OS write-back cache avoids massive NVMe page-in storms when `restart.save`
     // and `tier_compact` read them shortly afterward while never inflating pmap RSS.
     for (snapshot.reader().segments) |seg| {
-        if (seg.binary_map) |m| {
-            if (m.supportsPageAdvice()) adviseDontNeed(m.bytes());
+        if (seg.binary_file) |r| {
+            if (r.supportsPageAdvice()) if (r.slice()) |bytes| adviseDontNeed(bytes);
         }
     }
 }

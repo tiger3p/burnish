@@ -167,10 +167,10 @@ curl -sS -X POST http://127.0.0.1:8080/v1/search \
 
 ---
 
-## 현재 범위와 한계 (`v0.2.0`)
+## 현재 범위와 한계 (`v0.2.1`)
 
 - **포맷·API 변경 가능성**: `v1.0.0` 전까지는 온디스크 포맷(`BRWAL`, `BRBODY`, `BRIMAGE`, `BRCSR`), 와이어 프레임, HTTP/DSL 스펙이 바뀔 수 있습니다.
-- **메모리 상주 그래프와 조인 예산 경계**: 밀리초 단위 지연을 위해 활성 HNSW 벡터 그래프와 역방향 관계 CSR 인덱스는 RAM 상주형으로 동작하며(1억 건 이상 순수 온디스크 벡터 그래프는 현재 비대상), 단일 홉 100만 키(`max_sip_keys`)를 넘는 슈퍼노드 팬아웃은 예산 가드(`QueryTooComplex`)로 Fail-closed 처리됩니다. `BREAT002` 저장 암호화 모드에서는 `BodyStore`, `WAL`, `BRBLK003` 맵과 Wimble `.store`/`.idx`/`.pos`/`.term`/`.offsets` 파일이 파일 전체 익명 `mmap` 없이 유한 64 KiB AEAD 청크 캐시로 페이징되며, RAM 상주형 벡터·컬럼 구조만 노드 메모리와 `max_anon_map_bytes` 예산의 제약을 받습니다.
+- **메모리 상주 그래프와 조인 예산 경계**: 밀리초 단위 지연을 위해 활성 HNSW 벡터 그래프와 역방향 관계 CSR 인덱스는 RAM 상주형으로 동작하며(1억 건 이상 순수 온디스크 벡터 그래프는 현재 비대상), 단일 홉 100만 키(`max_sip_keys`)를 넘는 슈퍼노드 팬아웃은 예산 가드(`QueryTooComplex`)로 Fail-closed 처리됩니다. `BREAT002` 저장 암호화 모드에서는 `BodyStore`, `WAL`, `BRBLK003` 맵과 모든 비벡터 Wimble 세그먼트·컬럼·COW 오버레이·공간·필터 인덱스 파일이 익명 `mmap` 0바이트로 유한 64 KiB AEAD 청크 캐시를 통해 페이징되며, RAM 상주형 벡터/HNSW 구조만 노드 메모리와 `max_anon_map_bytes` 예산의 제약을 받습니다.
 - **네이티브 플러그인 신뢰 경계**: C ABI 쿼리/리랭커·토크나이저 플러그인은 핫패스 성능을 위해 인-프로세스(`dlopen`)로 실행됩니다. 운영자가 검증한 신뢰 바이너리만 로드해야 합니다([`SECURITY.md`](SECURITY.md) 참고).
 - **대규모 실전 검증**: 단일 노드, 루프백 다노드, 결정론적 Raft 시뮬레이션(`test-raft-dst`), 위키·관계·벡터 벤치마크는 지속적으로 검증하고 있지만([`docs/benchmarks.ko.md`](docs/benchmarks.ko.md)), 물리적으로 분리된 대규모 LAN 클러스터는 현장 경험이 더 필요합니다.
 - **빌드 요구사항**: **Zig `0.17.1`**([`mise.toml`](mise.toml))과 **OpenSSL 3**가 필요합니다.

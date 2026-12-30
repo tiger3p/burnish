@@ -524,8 +524,9 @@ fn stored(a: A, def: model.FieldDef, value: Value) ![]const u8 {
         if (value == .binary) return value.binary;
         if (value != .string) return error.InvalidBinary;
         const decoder = std.base64.standard.Decoder;
-        const out = try a.alloc(u8, try decoder.calcSizeForSlice(value.string));
-        try decoder.decode(out, value.string);
+        const dec_len = decoder.calcSizeForSlice(value.string) catch return error.InvalidBinary;
+        const out = try a.alloc(u8, dec_len);
+        decoder.decode(out, value.string) catch return error.InvalidBinary;
         return out;
     }
     if (def.type == .text or def.type == .string or def.type == .date or def.type == .ip) {

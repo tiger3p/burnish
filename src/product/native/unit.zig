@@ -63,6 +63,7 @@ pub const Unit = struct {
             .flush_bytes = flush_bytes,
             .admission = null,
             .output_persistence = .rebuildable,
+            .paged_blocks = encrypted_io.EncryptedStorageIo.isEncryptedIo(base_io),
             .seal_scope = .appended,
             .collect_stats = true,
         });

@@ -2,7 +2,7 @@ replicaCount: 3
 
 image:
   repository: ghcr.io/tiger3p/burnish
-  tag: "0.2.0"
+  tag: "0.2.1"
   pullPolicy: IfNotPresent
 
 clusterName: burnish

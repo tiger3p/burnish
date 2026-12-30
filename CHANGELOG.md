@@ -2,6 +2,16 @@
 
 All notable changes to Burnish are documented in this file.
 
+## [0.2.1] - 2026-12-30
+
+Synchronized release of **Burnish** (`v0.2.1`) with [Wimble](https://github.com/tiger3p/wimble) (`v0.2.1`).
+
+### Added
+- **Zero-`MAP_ANONYMOUS` encrypted storage across all non-vector formats (`ZS-493`)**: Consumes Wimble `v0.2.1` block-paged `.column`, `.numlist`, `.bincol` (including internal `_entity_key`, spatial KD-trees, and GeoShapes), `.strcol`, COW column overlays (`cv.*`), and payload filter indexes (`fi.*`, `cv.*.fi`), and propagates `paged_blocks` into in-memory `Tracked` writers on encrypted shards. Non-vector collections under `BREAT002` at-rest encryption now index, `PATCH`, merge, checkpoint, cold-restart, sort, aggregate, and highlight with `0` bytes of anonymous `mmap` (`max_anon_map_bytes = 1` verified), while plaintext zero-copy `mmap` performance remains untouched.
+
+### Fixed
+- **Pre-proposal deterministic `400 invalid_input` normalization**: Malformed `.geo_point`, `.point`, Base64 `.binary`, integer `Overflow` / `InvalidCharacter`, `.json` (`InvalidJson`, `JsonTooComplex`), and overlong term (`TermTooLong`) inputs during single or bulk mutations now consistently return HTTP `400` (`invalid_input`, `outcome_unknown = false`) instead of leaking unhandled parser tags as `500 internal_failure`.
+
 ## [0.2.0] - 2026-12-30
 
 Synchronized release of **Burnish** (`v0.2.0`) with [Wimble](https://github.com/tiger3p/wimble) (`v0.2.0`).

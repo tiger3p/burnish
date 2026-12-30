@@ -653,9 +653,9 @@ test "Encrypted ShardWorker uses paged maps/docstore, zero hardlink alias dirs, 
     const ch = try cipher_mod.CipherHandle.create(a, raw_io, kek, ring);
     defer ch.destroy();
 
-    // Tight anonymous mmap cap (512 KiB) & 2 MiB chunk cache: proves neither Map
-    // nor DocStore needs whole-file anonymous mappings under encryption.
-    const enc = try enc_io_mod.EncryptedStorageIo.createWithCaps(a, raw_io, ch, 512 * 1024, 2 * 1024 * 1024);
+    // Strict zero-anon-mmap cap (`max_anon_map_bytes = 1`) & 2 MiB chunk cache: proves
+    // neither Map, DocStore, nor `.bincol` entity-key columns ever use anonymous mappings.
+    const enc = try enc_io_mod.EncryptedStorageIo.createWithCaps(a, raw_io, ch, 1, 2 * 1024 * 1024);
     defer enc.destroy();
 
     const raw_root = try envs.Environment.create(a, raw_io, null);
@@ -833,10 +833,11 @@ test "Encrypted ShardWorker uses paged maps/docstore, zero hardlink alias dirs, 
         defer res2.deinit();
         try std.testing.expectEqual(@as(u64, 1), res2.total_count);
         try std.testing.expectEqualStrings("enc-24", res2.hits[0].key);
+        try std.testing.expectEqual(@as(usize, 0), enc.mapped_anon_bytes.load(.acquire));
     }
 }
 
-test "ZS-491 BREAT002 encrypted ShardWorker indexes, checkpoints, restarts, and searches multi-block corpus far above max_anon_map_bytes" {
+test "ZS-491/ZS-493 BREAT002 encrypted ShardWorker indexes, patches, deletes, checkpoints, restarts, and searches all column/index formats with zero anonymous mmap" {
     const a = std.testing.allocator;
     const raw_io = std.testing.io;
     const cipher_mod = @import("../storage/at_rest_cipher.zig");
@@ -849,11 +850,12 @@ test "ZS-491 BREAT002 encrypted ShardWorker indexes, checkpoints, restarts, and 
     const ch = try cipher_mod.CipherHandle.create(a, raw_io, kek, ring);
     defer ch.destroy();
 
-    // Tiny anonymous mmap cap (32 KiB) on a multi-hundred-KiB encrypted corpus proves
-    // `.store`, `.idx`, `.pos`, `.term`, `.offsets`, `.tstats`, `.presence`, `.fieldnorm`,
-    // `BRBLK003` maps, `BodyStore`, and `WAL` stream via the bounded chunk cache without
-    // whole-file anonymous mappings (only compact `.bincol` entity-ID docvalues map).
-    const enc = try enc_io_mod.EncryptedStorageIo.createWithCaps(a, raw_io, ch, 32 * 1024, 2 * 1024 * 1024);
+    // `max_anon_map_bytes = 1` enforces ZERO anonymous mmap bytes (`mapped_anon_bytes == 0`)
+    // across `.store`, `.idx`, `.pos`, `.term`, `.offsets`, `.tstats`, `.presence`, `.fieldnorm`,
+    // `.column`, `.numlist`, `.bincol` (including internal `_entity_key` + spatial KD-trees),
+    // `.strcol`, COW overlays (`cv.*`), filter indexes (`fi.*`, `cv.*.fi`), `BRBLK003` maps,
+    // `BodyStore`, and `WAL`!
+    const enc = try enc_io_mod.EncryptedStorageIo.createWithCaps(a, raw_io, ch, 1, 2 * 1024 * 1024);
     defer enc.destroy();
 
     const raw_root = try envs.Environment.create(a, raw_io, null);
@@ -870,6 +872,11 @@ test "ZS-491 BREAT002 encrypted ShardWorker indexes, checkpoints, restarts, and 
     defer raw_schema.deinit();
     _ = try raw_schema.addField(.{ .name = "title", .type = .text, .indexed = true, .stored = true, .positions = true, .offsets = true });
     _ = try raw_schema.addField(.{ .name = "body", .type = .text, .indexed = true, .stored = true, .positions = true, .offsets = true });
+    _ = try raw_schema.addField(.{ .name = "tag", .type = .string, .indexed = false, .stored = true, .fast = true });
+    _ = try raw_schema.addField(.{ .name = "price", .type = .u64, .stored = true, .filter_index = true });
+    _ = try raw_schema.addField(.{ .name = "scores", .type = .i64, .stored = true, .multi_valued = true, .filter_index = true });
+    _ = try raw_schema.addField(.{ .name = "loc", .type = .geo_point, .stored = true });
+    _ = try raw_schema.addField(.{ .name = "meta", .type = .json, .indexed = false, .stored = true, .json_options = .{ .indexed_paths = &.{ &.{"tier"}, &.{"items", "price"} } } });
 
     const sschema = try Schema.create(native_env, "doc", &raw_schema, &.{});
     defer sschema.release();
@@ -881,8 +888,8 @@ test "ZS-491 BREAT002 encrypted ShardWorker indexes, checkpoints, restarts, and 
     var filler: [1024]u8 = undefined;
     for (&filler, 0..) |*c, idx_c| c.* = if (idx_c % 9 == 8) ' ' else 'a' + @as(u8, @intCast(idx_c % 26));
 
-    // 1. Index 160 docs (> 128 so `.idx` has multi-block skip tables + non-empty `.pos`!)
-    //    across 2 checkpoints with `max_anon_map_bytes = 1`.
+    // 1. Index 160 docs (> 128 so `.idx` and `.column` have multi-block layouts!),
+    //    then apply column PATCHes and a DELETE across checkpoints with `max_anon_map_bytes = 1`.
     {
         const w = try ShardWorker.openWithProvidersOpts(
             data_env,
@@ -908,7 +915,11 @@ test "ZS-491 BREAT002 encrypted ShardWorker indexes, checkpoints, restarts, and 
         for (0..160) |i| {
             var key_buf: [32]u8 = undefined;
             const key = try std.fmt.bufPrint(&key_buf, "p-{d}", .{i});
-            const body_json = try std.fmt.allocPrint(a, "{{\"fields\":{{\"title\":\"alpha beta item{d}\",\"body\":\"search engine paged block {s}\"}}}}", .{ i, filler[0..] });
+            const body_json = try std.fmt.allocPrint(
+                a,
+                "{{\"fields\":{{\"title\":\"alpha beta item{d}\",\"body\":\"search engine paged block {s}\",\"tag\":\"cat-{d}\",\"price\":{d},\"scores\":[{d},{d}],\"loc\":[37.{d:0>4},127.{d:0>4}],\"meta\":{{\"tier\":\"t{d}\",\"items\":[{{\"color\":\"red\",\"price\":{d}}},{{\"color\":\"blue\",\"price\":500}}]}}}}}}",
+                .{ i, filler[0..], i % 5, 100 + i * 10, @as(i64, @intCast(i)) - 20, @as(i64, @intCast(i)) + 20, i * 10, i * 10, i % 3, i * 5 },
+            );
             defer a.free(body_json);
             const wire = try encodeTestMutation(a, .{ .domain = domain, .operation = .put, .key = .{ .kind = "doc", .key = key } }, body_json);
             defer a.free(wire);
@@ -924,14 +935,33 @@ test "ZS-491 BREAT002 encrypted ShardWorker indexes, checkpoints, restarts, and 
             if (i == 139) _ = try w.checkpoint(null);
         }
         _ = try w.checkpoint(null);
-        // Only compact internal `.bincol` entity-ID docvalues (~3-6 KiB) map; `.store`, `.idx`,
-        // `.pos`, `.term`, `.offsets`, `BRBLK003`, `BodyStore`, and `WAL` use 0 anon mmap!
-        try std.testing.expect(enc.mapped_anon_bytes.load(.acquire) < 16 * 1024);
+        try std.testing.expectEqual(@as(usize, 0), enc.mapped_anon_bytes.load(.acquire));
+
+        // Apply column PATCH (COW overlays `cv.*` + `cv.*.fi`) on `p-0` and DELETE on `p-5`, then checkpoint!
+        const pat_wire = try encodeTestMutation(
+            a,
+            .{ .domain = domain, .operation = .patch, .key = .{ .kind = "doc", .key = "p-0" } },
+            "{\"fields\":{\"tag\":\"cat-vip\",\"price\":999999,\"loc\":[35.1000,129.0000],\"meta\":{\"tier\":\"vip\",\"items\":[{\"color\":\"red\",\"price\":7777}]}}}",
+        );
+        defer a.free(pat_wire);
+        const del_wire = try encodeTestMutation(a, .{ .domain = domain, .operation = .delete, .key = .{ .kind = "doc", .key = "p-5" } }, null);
+        defer a.free(del_wire);
+        const prep_pat = try shard_codec.prepareSdkMutation(a, sschema, domain, "p493-pat", pat_wire, 1 << 20);
+        defer a.free(prep_pat.body_owned);
+        const prep_del = try shard_codec.prepareSdkMutation(a, sschema, domain, "p493-del", del_wire, 1 << 20);
+        defer a.free(prep_del.body_owned);
+        const delta_batch = try shard_state.encodeBatch(a, 791, &.{ prep_pat.item, prep_del.item });
+        defer delta_batch.release();
+        outcomes.clearRetainingCapacity();
+        try w.applyCommitted(a, idx, 1, idx * 1000, delta_batch.bytes(), &outcomes, null);
+        _ = try w.checkpoint(null);
+
+        try std.testing.expectEqual(@as(usize, 0), enc.mapped_anon_bytes.load(.acquire));
         try std.testing.expect(enc.cache_hits.load(.monotonic) > 0);
     }
 
-    // 2. Cold restart from encrypted `BRIMAGE7` with 32 KiB cap:
-    //    verify exact term, phrase, prefix, and highlight queries!
+    // 2. Cold restart from encrypted `BRIMAGE7` with `max_anon_map_bytes = 1`:
+    //    verify exact term, phrase, prefix, numeric/JSON filter, sort, aggregation, inner_hits, and highlight queries!
     {
         const w2 = try ShardWorker.openWithProvidersOpts(
             data_env,
@@ -950,8 +980,8 @@ test "ZS-491 BREAT002 encrypted ShardWorker indexes, checkpoints, restarts, and 
         );
         defer w2.destroy();
         try std.testing.expect(w2.adopted_restart_image);
-        try std.testing.expectEqual(@as(u64, 160), w2.indexer.current.statistics().documents);
-        try std.testing.expect(enc.mapped_anon_bytes.load(.acquire) < 16 * 1024);
+        try std.testing.expectEqual(@as(u64, 159), w2.indexer.current.statistics().documents);
+        try std.testing.expectEqual(@as(usize, 0), enc.mapped_anon_bytes.load(.acquire));
 
         var meta = meta_state.MetaState.init(a);
         defer meta.deinit();
@@ -968,9 +998,38 @@ test "ZS-491 BREAT002 encrypted ShardWorker indexes, checkpoints, restarts, and 
         const handles = [_]hlc_query_types.ShardHandle{w2.shardHandle()};
         const senv = hlc_query_types.ExecutionEnv{ .router = &router, .meta = &meta, .local_shards = &handles };
 
-        var r_term = try hlc_query.executeSearch(a, senv, .{ .kinds = &.{"doc"}, .mode = .nrt, .query = .{ .term = .{ .field = "title", .value = "alpha" } }, .limit = 10 });
+        var r_term = try hlc_query.executeSearch(a, senv, .{
+            .kinds = &.{"doc"},
+            .mode = .nrt,
+            .query = .{ .term = .{ .field = "title", .value = "alpha" } },
+            .analytics = .{
+                .fields = &.{ .{ .name = "price", .kind = .u64 }, .{ .name = "tag", .kind = .string } },
+                .order = &.{
+                    .{ .key = .{ .value = .{ .field = 0 } }, .desc = true },
+                    .{ .key = .{ .value = .{ .field = 1 } }, .desc = false },
+                },
+            },
+            .limit = 10,
+        });
         defer r_term.deinit();
-        try std.testing.expectEqual(@as(u64, 160), r_term.total_count);
+        try std.testing.expectEqual(@as(u64, 159), r_term.total_count);
+        try std.testing.expectEqualStrings("p-0", r_term.hits[0].key);
+
+        var r_vip = try hlc_query.executeSearch(a, senv, .{
+            .kinds = &.{"doc"},
+            .mode = .nrt,
+            .query = .{ .plan = .{ .nodes = &.{.{ .json_path = .{ .field = "meta", .path = &.{"tier"}, .predicate = .{ .equal = .{ .string = "vip" } } } }}, .root = 0 } },
+            .inner_hits = &.{.{
+                .name = "red_items",
+                .query = .{ .field = "meta", .path = &.{"items"}, .nodes = &.{.{ .path = .{ .path = &.{"color"}, .predicate = .{ .equal = .{ .string = "red" } } } }}, .root = 0 },
+                .size = 2,
+            }},
+            .limit = 5,
+        });
+        defer r_vip.deinit();
+        try std.testing.expectEqual(@as(u64, 1), r_vip.total_count);
+        try std.testing.expectEqualStrings("p-0", r_vip.hits[0].key);
+        try std.testing.expectEqual(@as(usize, 1), r_vip.hits[0].inner_hits.len);
 
         var r_phrase = try hlc_query.executeSearch(a, senv, .{
             .kinds = &.{"doc"},
@@ -979,7 +1038,7 @@ test "ZS-491 BREAT002 encrypted ShardWorker indexes, checkpoints, restarts, and 
             .limit = 10,
         });
         defer r_phrase.deinit();
-        try std.testing.expectEqual(@as(u64, 160), r_phrase.total_count);
+        try std.testing.expectEqual(@as(u64, 159), r_phrase.total_count);
 
         var r_prefix = try hlc_query.executeSearch(a, senv, .{
             .kinds = &.{"doc"},
@@ -1000,7 +1059,7 @@ test "ZS-491 BREAT002 encrypted ShardWorker indexes, checkpoints, restarts, and 
         defer r_hl.deinit();
         try std.testing.expectEqual(@as(u64, 1), r_hl.total_count);
         try std.testing.expectEqualStrings("p-155", r_hl.hits[0].key);
-        try std.testing.expect(enc.mapped_anon_bytes.load(.acquire) < 16 * 1024);
+        try std.testing.expectEqual(@as(usize, 0), enc.mapped_anon_bytes.load(.acquire));
     }
 }
 

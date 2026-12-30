@@ -35,7 +35,7 @@ Burnish Query DSL은 와이어 IR(`values.Plan`, `relations.Plan`, `positions.Qu
 요청 키는 실제 실행 순서와 비용 경계를 그대로 따른다.
 
 ```text
-Scope      : kinds, mode ("nrt" | "fresh" | {"at_least": {"domain": hex32, "sequence": u64}})
+Scope      : kinds, mode ("nrt" | "fresh" | {"at_least": u64})
 Bindings   : let          (이름 → Expression | RelationReduction 맵)
 Population : query, filter, similarity (lexical BM25 전용 옵션)
 Retrieval  : retrieve     (단일 vector | 다중 branches+fuse | 다단계 prefetch | rerank | mmr)

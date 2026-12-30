@@ -1,11 +1,11 @@
 .{
     .fingerprint = 0x823c1eaf44b7ef89,
     .name = .burnish,
-    .version = "0.2.0",
+    .version = "0.2.1",
     .dependencies = .{
         .wimble = .{
-            .url = "git+https://github.com/tiger3p/wimble#07bdf1d22e5027e341d9ebeefc0e3f3dc834a658",
-            .hash = "wimble-0.2.0-EjJja0budgD_FHNQrH11wu7_Ga7Bo1pETsJnWHrWonlv",
+            .url = "git+https://github.com/tiger3p/wimble#6360bbadd1fd82e96f66b94c767bb70aad60a5a7",
+            .hash = "wimble-0.2.1-EjJja2QDeQAEVHAUNpDg962rYvytDwbDqc7EVgscfmfO",
         },
         .zstd = .{
             .url = "https://github.com/facebook/zstd/releases/download/v1.5.7/zstd-1.5.7.tar.gz",
