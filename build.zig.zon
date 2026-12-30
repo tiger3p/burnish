@@ -1,7 +1,7 @@
 .{
     .fingerprint = 0x823c1eaf44b7ef89,
     .name = .burnish,
-    .version = "0.2.2",
+    .version = "0.2.3",
     .dependencies = .{
         .wimble = .{
             .url = "git+https://github.com/tiger3p/wimble#6360bbadd1fd82e96f66b94c767bb70aad60a5a7",

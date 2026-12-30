@@ -2,6 +2,12 @@
 
 All notable changes to Burnish are documented in this file.
 
+## [0.2.3] - 2026-12-30
+
+### Fixed
+- **Linux `burnish up` TLS directory permission setup**: Open `tls/` with `.iterate = true` before calling `tls_dir.setPermissions(io, .fromMode(0o700))` so Linux `fchmod` does not fail with `EBADF` on an `O_PATH` directory descriptor (`std.Io.Dir.setPermissions` contract), and propagate permission failures instead of ignoring them.
+- **Linux `x86_64` wheel repair & LTS release runner compatibility**: Use `auditwheel repair --plat auto` in `bindings/python/build_wheel.py` so `auditwheel` selects the widest compatible `manylinux` policy from ELF symbol versions rather than rejecting newer host glibc versions, and build release archives/wheels on `ubuntu-24.04` (`linux-x86_64`), `ubuntu-24.04-arm` (`linux-arm64`), and `macos-15` (`darwin-arm64`).
+
 ## [0.2.2] - 2026-12-30
 
 ### Added

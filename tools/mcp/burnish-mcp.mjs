@@ -16,7 +16,7 @@ import readline from "node:readline";
 
 const SERVER_INFO = {
   name: "burnish-mcp",
-  version: "0.2.2",
+  version: "0.2.3",
 };
 
 const SUPPORTED_PROTOCOL_VERSIONS = ["2025-03-26", "2024-11-05"];

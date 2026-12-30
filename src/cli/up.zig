@@ -339,10 +339,14 @@ pub fn prepareHome(a: A, io: Io, opts: Options, env: yaml_config.EnvLookup) !Pre
         var data_dir = try home_dir.createDirPathOpen(io, "data", .{});
         data_dir.close(io);
     }
-    var tls_dir = try home_dir.createDirPathOpen(io, "tls", .{});
+    const tls_perms: Io.File.Permissions = if (comptime builtin.os.tag != .windows) .fromMode(0o700) else .default_dir;
+    var tls_dir = try home_dir.createDirPathOpen(io, "tls", .{
+        .open_options = .{ .iterate = true },
+        .permissions = tls_perms,
+    });
     defer tls_dir.close(io);
     if (comptime builtin.os.tag != .windows) {
-        tls_dir.setPermissions(io, .fromMode(0o700)) catch {};
+        try tls_dir.setPermissions(io, .fromMode(0o700));
     }
 
     const cli_bind_ip: ?[]const u8 = if (opts.bind) |raw| blk: {
@@ -716,6 +720,13 @@ test "burnish up prepareHome bootstraps private TLS, valid burnish.yaml, client.
     try std.testing.expectEqual(@as(u16, 19000), prep1.native_port);
 
     if (comptime builtin.os.tag != .windows) {
+        const tls_path = try std.fs.path.join(a, &.{ db_dir, "tls" });
+        defer a.free(tls_path);
+        var td = try Io.Dir.cwd().openDir(io, tls_path, .{ .iterate = true });
+        defer td.close(io);
+        const dst = try td.stat(io);
+        try std.testing.expectEqual(@as(std.posix.mode_t, 0), dst.permissions.toMode() & 0o077);
+
         const key_path = try std.fs.path.join(a, &.{ db_dir, "tls", "node-key.pem" });
         defer a.free(key_path);
         const kf = try Io.Dir.cwd().openFile(io, key_path, .{});

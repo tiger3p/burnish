@@ -9,7 +9,6 @@ from __future__ import annotations
 
 import argparse
 import os
-import platform
 import shutil
 import subprocess
 import sys
@@ -25,21 +24,6 @@ def default_lib_path(repo_root: Path) -> Path:
     else:
         ext = ".so"
     return repo_root / "zig-out" / "lib" / f"libburnish_client{ext}"
-
-
-def linux_auditwheel_plat() -> str:
-    machine = platform.machine().lower()
-    if machine in ("aarch64", "arm64"):
-        arch = "aarch64"
-    elif machine in ("x86_64", "amd64"):
-        arch = "x86_64"
-    else:
-        raise RuntimeError(f"Unsupported Linux architecture for auditwheel: {machine}")
-    glibc_ver = platform.libc_ver()[1] or "2.35"
-    parts = glibc_ver.split(".")
-    major = int(parts[0]) if parts and parts[0].isdigit() else 2
-    minor = int(parts[1]) if len(parts) > 1 and parts[1].isdigit() else 35
-    return f"manylinux_{major}_{minor}_{arch}"
 
 
 def main() -> int:
@@ -100,7 +84,7 @@ def main() -> int:
                             "auditwheel",
                             "repair",
                             "--plat",
-                            linux_auditwheel_plat(),
+                            "auto",
                             "-w",
                             str(repaired_dir),
                             str(built_whl),

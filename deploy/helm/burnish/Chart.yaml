@@ -2,5 +2,5 @@ apiVersion: v2
 name: burnish
 description: Production Unified Multi-Raft Burnish cluster and HTTP/JSON gateway
 type: application
-version: 0.2.2
-appVersion: "0.2.2"
+version: 0.2.3
+appVersion: "0.2.3"

@@ -9,8 +9,8 @@
 #
 # Usage:
 #   curl -fsSL https://raw.githubusercontent.com/tiger3p/burnish/main/scripts/install.sh | sh
-#   curl -fsSL https://raw.githubusercontent.com/tiger3p/burnish/main/scripts/install.sh | sh -s -- --version 0.2.2
-#   ./scripts/install.sh --from-archive dist/burnish-0.2.2-darwin-arm64.tar.gz --prefix ~/.local
+#   curl -fsSL https://raw.githubusercontent.com/tiger3p/burnish/main/scripts/install.sh | sh -s -- --version 0.2.3
+#   ./scripts/install.sh --from-archive dist/burnish-0.2.3-darwin-arm64.tar.gz --prefix ~/.local
 #
 # Options:
 #   --prefix <dir>          Install prefix (default: $HOME/.local)

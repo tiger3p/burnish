@@ -9,7 +9,7 @@
 #   - linux-arm64   (Linux aarch64)
 #
 # Usage:
-#   ./scripts/package-release.sh [--version 0.2.2] [--target darwin-arm64] [--out-dir dist]
+#   ./scripts/package-release.sh [--version 0.2.3] [--target darwin-arm64] [--out-dir dist]
 #                                [--skip-build] [--skip-ui] [--skip-bmo-ko]
 
 set -eu
