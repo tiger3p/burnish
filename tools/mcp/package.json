@@ -5,7 +5,7 @@
   "license": "MIT",
   "type": "module",
   "bin": {
-    "burnish-mcp": "./burnish-mcp.mjs"
+    "burnish-mcp": "burnish-mcp.mjs"
   },
   "files": [
     "burnish-mcp.mjs",
@@ -13,7 +13,7 @@
   ],
   "repository": {
     "type": "git",
-    "url": "https://github.com/tiger3p/burnish.git",
+    "url": "git+https://github.com/tiger3p/burnish.git",
     "directory": "tools/mcp"
   },
   "keywords": [
