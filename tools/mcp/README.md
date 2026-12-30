@@ -11,10 +11,10 @@ Thin, zero-dependency Model Context Protocol (MCP) stdio server over `burnish-ht
 
 | Tool | HTTP Endpoint | Purpose |
 |---|---|---|
-| `search` | `POST /v1/search` | Burnish Query DSL v2: BM25, dense/sparse vector, hybrid RRF/DBSF `retrieve`, composable `relation` joins (live ACL) & `include` hydration, `exact_count: false` WAND, highlighting, named `aggs`/`select` (defaults to `mode: "fresh"`) |
-| `get_entity` | `GET /v1/entities/{kind}/{key}` | Point lookup with stored fields and references |
+| `search` | `POST /v1/search` | Burnish Query DSL: BM25, dense/sparse vector, hybrid RRF/DBSF `retrieve`, composable `relation` joins (live ACL) & `include` hydration, `exact_count: false` WAND, highlighting, named `aggs`/`select` (defaults to `mode: "fresh"`) |
+| `get_entity` | `GET /v1/entities/{kind}/{key}` | Point lookup with stored fields, field projection (`source`), and references |
 | `upsert_entity` | `PUT /v1/entities/{kind}/{key}` | Atomic create/replace with references, TTL, and OCC (`If-Match` / `If-None-Match`) |
-| `patch_entity` | `PATCH /v1/entities/{kind}/{key}` | Partial field/reference mutation (ideal for zero-reindex ACL updates) |
+| `patch_entity` | `PATCH /v1/entities/{kind}/{key}` | Partial field/reference mutation and atomic numeric `inc` (ideal for zero-reindex ACL updates) |
 | `delete_entity` | `DELETE /v1/entities/{kind}/{key}` | Atomic delete with optional OCC |
 | `cluster_status` | `GET /readyz`, `/v1/status`, `/v1/routes`, `/v1/cluster/metrics` | Gateway readiness, shard routes, and live Raft/WAL/RSS summary |
 

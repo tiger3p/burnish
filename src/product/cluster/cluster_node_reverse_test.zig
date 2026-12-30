@@ -1535,3 +1535,339 @@ test "ClusterNode: ZS-358 RF=3 follower_rev_log bounded overflow recovers on fai
     }
 }
 
+test "ClusterNode: ZS-490 cross-shard reverse barrier fails closed on deferred batch and closes [T1, T2) gap across nodes" {
+    const a = std.testing.allocator;
+    const io = std.testing.io;
+    const sdk = @import("../../client.zig");
+    const rels = @import("../../protocol/search/relations.zig");
+    const domain: [16]u8 = @splat(0x49);
+
+    const root_env = try envs.Environment.create(a, io, null);
+    defer root_env.destroy() catch unreachable;
+
+    var cat_raw = model_schema.Schema.init(a);
+    defer cat_raw.deinit();
+    _ = try cat_raw.addField(.{ .name = "title", .type = .text, .indexed = true, .stored = true });
+
+    var art_raw = model_schema.Schema.init(a);
+    defer art_raw.deinit();
+    _ = try art_raw.addField(.{ .name = "title", .type = .text, .indexed = true, .stored = true });
+    const art_refs = [_]source_schema.Reference{.{ .name = "in_category", .target_kind = "cat" }};
+
+    var tmp1 = std.testing.tmpDir(.{});
+    defer tmp1.cleanup();
+    var tmp2 = std.testing.tmpDir(.{});
+    defer tmp2.cleanup();
+    var tmp3 = std.testing.tmpDir(.{});
+    defer tmp3.cleanup();
+
+    const meta_voters = [_]t.NodeId{1};
+    const v1 = [_]t.NodeId{1};
+    const v2 = [_]t.NodeId{2};
+    const v3 = [_]t.NodeId{3};
+    const mid: u64 = std.math.maxInt(u64) / 2;
+    const shard_specs = [_]ShardSpec{
+        .{ .shard_id = 101, .kind = "art", .range_first = 0, .range_last = std.math.maxInt(u64), .schema = &art_raw, .references = &art_refs, .voters = &v1 },
+        .{ .shard_id = 201, .kind = "cat", .range_first = 0, .range_last = mid, .schema = &cat_raw, .voters = &v2 },
+        .{ .shard_id = 202, .kind = "cat", .range_first = mid + 1, .range_last = std.math.maxInt(u64), .schema = &cat_raw, .voters = &v3 },
+    };
+
+    var secret_hash: [32]u8 = undefined;
+    std.crypto.hash.sha2.Sha256.hash("admin-secret", &secret_hash, .{});
+    const creds = [_]gw_config.Credential{.{ .management = true, .client = "admin", .token_sha256 = secret_hash }};
+    const loopback0 = try std.Io.net.IpAddress.parse("127.0.0.1", 0);
+    const ingress_plan = ingress_mod.Plan{
+        .listen = loopback0,
+        .certificate = "testdata/client-tls/localhost.pem",
+        .private_key = "testdata/client-tls/localhost-key.pem",
+        .connections = 16,
+        .call_budget = 16,
+        .frame_bytes = 64 * 1024,
+        .input_bytes = 1024 * 1024,
+        .response_bytes = 1024 * 1024,
+        .handshake_ns = 5 * std.time.ns_per_s,
+        .drain_ns = 5 * std.time.ns_per_s,
+        .certificate_bytes = 64 * 1024,
+    };
+
+    const mkNode = struct {
+        fn build(re: *envs.Environment, dir: std.Io.Dir, nid: t.NodeId, dom: [16]u8, lo: std.Io.net.IpAddress, mv: []const t.NodeId, specs: []const ShardSpec, cr: []const gw_config.Credential, ip: ingress_mod.Plan) !*ClusterNode {
+            return ClusterNode.create(re, dir, .{
+                .domain = dom,
+                .node_id = nid,
+                .peer_listen = lo,
+                .meta_voters = mv,
+                .shards = specs,
+                .credentials = cr,
+                .ingress = ip,
+                .cpu_workers = 2,
+                .data_heap_bytes = 64 * 1024 * 1024,
+                .control_heap_bytes = 64 * 1024 * 1024,
+                .native_heap_bytes = 64 * 1024 * 1024,
+                .wal_segment_bytes = 64 * 1024,
+                .body_part_bytes = 64 * 1024,
+                .checkpoint_wal_bytes = 512 * 1024,
+                .tick_ms = 10,
+            });
+        }
+    }.build;
+
+    const mkClient = struct {
+        fn build(alloc: A, io_: std.Io, port: u16, dom: [16]u8, ip: ingress_mod.Plan) !*sdk.Client {
+            const c = try sdk.Client.create(alloc, io_, .{
+                .endpoint = .{ .host = "127.0.0.1", .port = port, .server_name = "localhost" },
+                .trust = .{ .file = "testdata/client-tls/localhost.pem" },
+                .credential = "admin-secret",
+                .expected_domain = dom,
+                .expected_client = "admin",
+                .heap_bytes = 16 << 20,
+                .active_calls = 8,
+                .frame_bytes = ip.frame_bytes,
+                .worker_count = 1,
+                .stack_bytes = try sdk.Client.stackBytes(1),
+                .handshake_ns = 5 * std.time.ns_per_s,
+                .drain_ns = 5 * std.time.ns_per_s,
+                .certificate_bytes = ip.certificate_bytes,
+            });
+            errdefer {
+                c.close();
+                c.join() catch {};
+                c.destroy() catch {};
+            }
+            try c.awaitReady();
+            return c;
+        }
+    }.build;
+
+    const findKey = struct {
+        fn find(alloc: A, kind: []const u8, lo: u64, hi: u64, prefix: []const u8) ![]u8 {
+            var seq: usize = 0;
+            while (true) : (seq += 1) {
+                const k = try std.fmt.allocPrint(alloc, "{s}-{d}", .{ prefix, seq });
+                const dig = try ids.entityDigest(.{ .kind = kind, .key = k });
+                const h = std.mem.readInt(u64, dig[0..8], .big);
+                if (h >= lo and h <= hi) return k;
+                alloc.free(k);
+            }
+        }
+    }.find;
+
+    const n1 = try mkNode(root_env, tmp1.dir, 1, domain, loopback0, &meta_voters, &shard_specs, &creds, ingress_plan);
+    defer n1.destroy();
+    var n2_opt: ?*ClusterNode = try mkNode(root_env, tmp2.dir, 2, domain, loopback0, &meta_voters, &shard_specs, &creds, ingress_plan);
+    defer if (n2_opt) |n| n.destroy();
+    const n3 = try mkNode(root_env, tmp3.dir, 3, domain, loopback0, &meta_voters, &shard_specs, &creds, ingress_plan);
+    defer n3.destroy();
+
+    const wirePeers = struct {
+        fn wire(a1: *ClusterNode, a2: *ClusterNode, a3: *ClusterNode) !void {
+            try a1.addPeer(2, a2.peerAddress());
+            try a1.addPeer(3, a3.peerAddress());
+            try a2.addPeer(1, a1.peerAddress());
+            try a2.addPeer(3, a3.peerAddress());
+            try a3.addPeer(1, a1.peerAddress());
+            try a3.addPeer(2, a2.peerAddress());
+        }
+    }.wire;
+    try wirePeers(n1, n2_opt.?, n3);
+    try n1.awaitReady(10 * std.time.ns_per_s);
+    try n2_opt.?.awaitReady(10 * std.time.ns_per_s);
+    try n3.awaitReady(10 * std.time.ns_per_s);
+
+    const c1 = try mkClient(a, io, n1.clientAddress().getPort(), domain, ingress_plan);
+    defer {
+        c1.close();
+        c1.join() catch {};
+        c1.destroy() catch {};
+    }
+    const c3 = try mkClient(a, io, n3.clientAddress().getPort(), domain, ingress_plan);
+    defer {
+        c3.close();
+        c3.join() catch {};
+        c3.destroy() catch {};
+    }
+
+    const cat_201 = try findKey(a, "cat", 0, mid, "cat201");
+    defer a.free(cat_201);
+    const cat_202 = try findKey(a, "cat", mid + 1, std.math.maxInt(u64), "cat202");
+    defer a.free(cat_202);
+
+    const putDoc = struct {
+        fn run(alloc: A, c: *sdk.Client, dom: [16]u8, kind: []const u8, key: []const u8, rid: []const u8, body: []const u8) !wire.types.WriteVersion {
+            var j = try sdk.protocol.json.Document.parse(alloc, body, .{ .nodes = 64, .depth = 8 });
+            defer j.deinit();
+            var req: ?*sdk.Request = try sdk.Request.mutation(c.environment(), .{
+                .domain = dom,
+                .operation = .put,
+                .key = .{ .kind = kind, .key = key },
+            }, rid, &j.value, 64 * 1024, .{ .nodes = 64, .depth = 8 });
+            defer if (req) |r| r.release();
+            const res = try c.callSync(&req, .{ .response_bytes = 512 * 1024, .deadline_ns = 15 * std.time.ns_per_s });
+            defer res.release();
+            try std.testing.expect(res.value() == .mutation);
+            try std.testing.expect(res.value().mutation == .applied);
+            return res.value().mutation.applied.version;
+        }
+    }.run;
+
+    _ = try putDoc(a, c1, domain, "cat", cat_201, "put-c201", "{\"fields\":{\"title\":\"shard201\"}}");
+    _ = try putDoc(a, c1, domain, "cat", cat_202, "put-c202", "{\"fields\":{\"title\":\"shard202\"}}");
+
+    // 1. Healthy cross-shard write `art-ok -> cat_202`: immediate `at_least(write_version)`
+    //    incoming join from Node 3 MUST observe `cat_202`.
+    const ok_body = try std.fmt.allocPrint(a, "{{\"fields\":{{\"title\":\"ok\"}},\"references\":{{\"in_category\":[{{\"kind\":\"cat\",\"key\":\"{s}\"}}]}}}}", .{cat_202});
+    defer a.free(ok_body);
+    const t_ok = try putDoc(a, c1, domain, "art", "art-ok", "put-art-ok", ok_body);
+
+    const cat_kinds = [_][]const u8{"cat"};
+    const art_kinds = [_][]const u8{"art"};
+    const incoming_plan = rels.Plan{
+        .stages = &.{.{ .field = "in_category", .direction = .incoming, .target_kind = "art" }},
+        .conditions = &.{.{ .exists = .{ .stage = 0 } }},
+        .root = 0,
+    };
+
+    {
+        var q: ?*sdk.Request = try sdk.Request.search(c3.environment(), .{
+            .kinds = &cat_kinds,
+            .query = .match_all,
+            .relations = incoming_plan,
+            .mode = .{ .at_least = t_ok },
+            .limit = 16,
+        }, 256 * 1024);
+        defer if (q) |r| r.release();
+        const r = try c3.callSync(&q, .{ .response_bytes = 512 * 1024, .deadline_ns = 15 * std.time.ns_per_s });
+        defer r.release();
+        try std.testing.expect(r.value() == .search);
+        try std.testing.expectEqual(@as(usize, 1), r.value().search.hits.len);
+        try std.testing.expectEqualStrings(cat_202, r.value().search.hits[0].key);
+    }
+
+    // 2. Stop Node 2 (`cat` Shard 201), write `art-off -> cat_201` on Node 1 (`T1`),
+    //    and wait until its remote reverse batch is queued in `retry_remote_revs`.
+    n2_opt.?.destroy();
+    n2_opt = null;
+
+    const off_body = try std.fmt.allocPrint(a, "{{\"fields\":{{\"title\":\"off\"}},\"references\":{{\"in_category\":[{{\"kind\":\"cat\",\"key\":\"{s}\"}}]}}}}", .{cat_201});
+    defer a.free(off_body);
+    const t1 = try putDoc(a, c1, domain, "art", "art-off", "put-art-off", off_body);
+
+    // Wait for the foreground ship attempt to defer into `retry_remote_revs` / `resync_pending`.
+    {
+        const dl = std.Io.Clock.awake.now(io).nanoseconds + @as(i96, 10 * std.time.ns_per_s);
+        while (true) {
+            n1.rev.done_lock.lockUncancelable(io);
+            const deferred = n1.rev.retry_remote_revs.items.len != 0 or n1.rev.resync_pending.count() != 0;
+            n1.rev.done_lock.unlock(io);
+            if (deferred) break;
+            if (std.Io.Clock.awake.now(io).nanoseconds >= dl) return error.DeadlineExceeded;
+            io.sleep(.fromMilliseconds(20), .awake) catch {};
+        }
+    }
+
+    // Push the retry timer out so Node 2 can be restarted and reachable for reads
+    // BEFORE `BRSHDREV` lands — isolating the exact `[T1, T2)` deferred-reverse window!
+    n1.rev.done_lock.lockUncancelable(io);
+    const future_ns = std.Io.Clock.awake.now(io).nanoseconds + @as(i96, 60 * std.time.ns_per_s);
+    for (n1.rev.retry_remote_revs.items) |*rr| rr.next_retry_ns = future_ns;
+    n1.rev.done_lock.unlock(io);
+
+    n2_opt = try mkNode(root_env, tmp2.dir, 2, domain, loopback0, &meta_voters, &shard_specs, &creds, ingress_plan);
+    try wirePeers(n1, n2_opt.?, n3);
+    try n2_opt.?.awaitReady(10 * std.time.ns_per_s);
+
+    // 3. Even though Node 2 (`Shard 201`) IS alive and reachable for normal reads,
+    //    `BRSHDREV` for `(101 -> 201)` at `T1` is still deferred!
+    //    - `.at_least(T1)` and `.fresh` relational queries from Node 3 MUST fail closed
+    //      with `.unavailable` (`ReadUnavailable`) instead of silently missing `cat_201`!
+    //    - Non-relational `.fresh` read on `art` MUST still succeed immediately!
+    //    - `.nrt` relational query MUST NOT fail closed on the reverse barrier!
+    for ([_]wire.types.Mode{ .{ .at_least = t1 }, .fresh }) |rm| {
+        var q: ?*sdk.Request = try sdk.Request.search(c3.environment(), .{
+            .kinds = &cat_kinds,
+            .query = .match_all,
+            .relations = incoming_plan,
+            .mode = rm,
+            .limit = 16,
+        }, 256 * 1024);
+        defer if (q) |r| r.release();
+        const r = try c3.callSync(&q, .{ .response_bytes = 512 * 1024, .deadline_ns = 15 * std.time.ns_per_s });
+        defer r.release();
+        try std.testing.expect(r.value() == .failure);
+        try std.testing.expectEqual(wire.types.Code.unavailable, r.value().failure.code);
+    }
+
+    {
+        var q: ?*sdk.Request = try sdk.Request.search(c3.environment(), .{
+            .kinds = &art_kinds,
+            .query = .match_all,
+            .mode = .fresh,
+            .limit = 16,
+        }, 256 * 1024);
+        defer if (q) |r| r.release();
+        const r = try c3.callSync(&q, .{ .response_bytes = 512 * 1024, .deadline_ns = 15 * std.time.ns_per_s });
+        defer r.release();
+        try std.testing.expect(r.value() == .search);
+        try std.testing.expectEqual(@as(usize, 2), r.value().search.hits.len);
+    }
+
+    {
+        var q: ?*sdk.Request = try sdk.Request.search(c3.environment(), .{
+            .kinds = &cat_kinds,
+            .query = .match_all,
+            .relations = incoming_plan,
+            .mode = .nrt,
+            .limit = 16,
+        }, 256 * 1024);
+        defer if (q) |r| r.release();
+        const r = try c3.callSync(&q, .{ .response_bytes = 512 * 1024, .deadline_ns = 15 * std.time.ns_per_s });
+        defer r.release();
+        try std.testing.expect(r.value() == .search);
+    }
+
+    // 4. Release the retry backoff so `BRSHDREV` commits on Shard 201 at `T2 > T1`,
+    //    then verify `.at_least(T1)` (using exact `T1`!) advances past `T2` and returns BOTH cats!
+    n1.rev.done_lock.lockUncancelable(io);
+    for (n1.rev.retry_remote_revs.items) |*rr| rr.next_retry_ns = 0;
+    if (n1.rev.retry_shard_backoff.getPtr(201)) |sb| sb.next_ns = 0;
+    n1.rev.done_lock.unlock(io);
+    reverse_coordinator.drainDueRetries(n1);
+
+    {
+        const dl = std.Io.Clock.awake.now(io).nanoseconds + @as(i96, 10 * std.time.ns_per_s);
+        while (true) {
+            n1.rev.done_lock.lockUncancelable(io);
+            const drained = n1.rev.retry_remote_revs.items.len == 0 and
+                n1.rev.resync_pending.count() == 0 and
+                n1.rev.unacked_origins.count() == 0;
+            n1.rev.done_lock.unlock(io);
+            if (drained) break;
+            if (std.Io.Clock.awake.now(io).nanoseconds >= dl) return error.DeadlineExceeded;
+            io.sleep(.fromMilliseconds(20), .awake) catch {};
+        }
+    }
+
+    {
+        var q: ?*sdk.Request = try sdk.Request.search(c3.environment(), .{
+            .kinds = &cat_kinds,
+            .query = .match_all,
+            .relations = incoming_plan,
+            .mode = .{ .at_least = t1 },
+            .limit = 16,
+        }, 256 * 1024);
+        defer if (q) |r| r.release();
+        const r = try c3.callSync(&q, .{ .response_bytes = 512 * 1024, .deadline_ns = 15 * std.time.ns_per_s });
+        defer r.release();
+        try std.testing.expect(r.value() == .search);
+        try std.testing.expectEqual(@as(usize, 2), r.value().search.hits.len);
+        var saw_201 = false;
+        var saw_202 = false;
+        for (r.value().search.hits) |h| {
+            if (std.mem.eql(u8, h.key, cat_201)) saw_201 = true;
+            if (std.mem.eql(u8, h.key, cat_202)) saw_202 = true;
+        }
+        try std.testing.expect(saw_201 and saw_202);
+    }
+}
+
+

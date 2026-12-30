@@ -367,7 +367,7 @@ int main(int argc, char** argv) {
     CHECK(burnish_result_kind(comp.result) == BURNISH_RESULT_INGEST, "ingest cancel kind mismatch");
     burnish_result_release(comp.result);
 
-    /* 4. JSON DSL v2 Search + Relation Join + Paging + Async Observer(completed, closed) */
+    /* 4. JSON Query DSL Search + Relation Join + Paging + Async Observer(completed, closed) */
     const char* search_dsl =
         "{\"kinds\":[\"art\"],\"query\":{\"term\":{\"field\":\"title\",\"value\":\"zig\"}},"
         "\"filter\":{\"relation\":{\"field\":\"by_author\",\"direction\":\"outgoing\",\"targets\":[\"author\"]}},"

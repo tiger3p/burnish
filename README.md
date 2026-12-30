@@ -167,10 +167,12 @@ curl -sS -X POST http://127.0.0.1:8080/v1/search \
 
 ---
 
-## Current boundaries (`v0.1.0`)
+## Current boundaries (`v0.2.0`)
 
 - **Pre-1.0 formats and APIs**: On-disk formats (`BRWAL`, `BRBODY`, `BRIMAGE`, `BRCSR`), wire frames, and HTTP/DSL specs may change before `v1.0.0`.
-- **Large-scale field validation**: Single-node, loopback multi-node, deterministic Raft simulation (`test-raft-dst`), and Wikipedia/relational/vector benchmarks are tested regularly (see [`docs/benchmarks.md`](docs/benchmarks.md)), while large physical LAN clusters and 100M+ disk-bound workloads still need more field validation.
+- **Memory-resident graph structures and join budgets**: Active HNSW vector graphs and reverse relation CSR indices stay in RAM for millisecond latency (100M+ disk-only vector graphs are outside the current scope), and single-hop supernode fanouts above the configured SIP/work budget (`max_sip_keys = 1_000_000`) fail closed with `QueryTooComplex`. Under `BREAT002` at-rest encryption, `BodyStore`, `WAL`, `BRBLK003` maps, and Wimble `.store`/`.idx`/`.pos`/`.term`/`.offsets` files stream through the bounded 64 KiB AEAD chunk cache without whole-file anonymous mappings; RAM-resident vector/column structures remain bounded by node memory and `max_anon_map_bytes`.
+- **Native plugin trust boundary**: C ABI query/reranker and tokenizer plugins run in-process (`dlopen`) for sub-millisecond hot-path overhead; load only operator-trusted binaries (see [`SECURITY.md`](SECURITY.md)).
+- **Large-scale field validation**: Single-node, loopback multi-node, deterministic Raft simulation (`test-raft-dst`), and Wikipedia/relational/vector benchmarks are tested regularly (see [`docs/benchmarks.md`](docs/benchmarks.md)), while large physical LAN clusters still need more field validation.
 - **Build requirements**: Targets **Zig `0.17.1`** ([`mise.toml`](mise.toml)) and **OpenSSL 3**.
 
 ---

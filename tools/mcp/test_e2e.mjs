@@ -216,8 +216,16 @@ async function main() {
     const gotAlice = await mcp.callTool("get_entity", { kind: "user", key: "alice" });
     assert.equal(gotAlice.isError, false);
     assert.equal(gotAlice.data.found, true);
+    const projAlice = await mcp.callTool("get_entity", {
+      kind: "user",
+      key: "alice",
+      source: { includes: ["handle"], include_references: false },
+    });
+    assert.equal(projAlice.isError, false);
+    assert.equal(projAlice.data.source.fields.handle, "alice");
+    assert.equal(projAlice.data.source.references, undefined);
 
-    // 4b. Security & validation regressions: reject dot-segment traversal & non-boolean source
+    // 4b. Security & validation regressions: reject dot-segment traversal & invalid source type
     const traversal = await mcp.callTool("get_entity", { kind: "..", key: "status" });
     assert.equal(traversal.isError, true);
     assert.equal(traversal.data.ready, undefined, "path traversal must not escape /v1/entities/");
@@ -228,7 +236,7 @@ async function main() {
     const pingAfterNotif = await mcp.request("ping", {});
     assert.deepEqual(pingAfterNotif.result, {});
 
-    // 5. Hybrid RAG + 3-hop ACL search in Burnish Query DSL v2 (Alice only has engineering)
+    // 5. Hybrid RAG + 3-hop ACL search in Burnish Query DSL (Alice only has engineering)
     const aclHybrid = {
       kinds: ["chunk"],
       filter: {

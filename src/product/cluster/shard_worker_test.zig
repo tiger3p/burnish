@@ -836,6 +836,174 @@ test "Encrypted ShardWorker uses paged maps/docstore, zero hardlink alias dirs, 
     }
 }
 
+test "ZS-491 BREAT002 encrypted ShardWorker indexes, checkpoints, restarts, and searches multi-block corpus far above max_anon_map_bytes" {
+    const a = std.testing.allocator;
+    const raw_io = std.testing.io;
+    const cipher_mod = @import("../storage/at_rest_cipher.zig");
+    const enc_io_mod = @import("../storage/encrypted_io.zig");
+
+    var shard_dir = std.testing.tmpDir(.{});
+    defer shard_dir.cleanup();
+    const kek: [32]u8 = @splat(0x91);
+    const ring = try cipher_mod.loadOrInitKeyringFile(a, raw_io, shard_dir.dir, "encryption.key", kek, .aes_256_gcm, true);
+    const ch = try cipher_mod.CipherHandle.create(a, raw_io, kek, ring);
+    defer ch.destroy();
+
+    // Tiny anonymous mmap cap (32 KiB) on a multi-hundred-KiB encrypted corpus proves
+    // `.store`, `.idx`, `.pos`, `.term`, `.offsets`, `.tstats`, `.presence`, `.fieldnorm`,
+    // `BRBLK003` maps, `BodyStore`, and `WAL` stream via the bounded chunk cache without
+    // whole-file anonymous mappings (only compact `.bincol` entity-ID docvalues map).
+    const enc = try enc_io_mod.EncryptedStorageIo.createWithCaps(a, raw_io, ch, 32 * 1024, 2 * 1024 * 1024);
+    defer enc.destroy();
+
+    const raw_root = try envs.Environment.create(a, raw_io, null);
+    defer raw_root.destroy() catch unreachable;
+    const data_env = try budget.Budget.createEnvironment(raw_root, 128 * 1024 * 1024);
+    defer data_env.destroy() catch unreachable;
+
+    const enc_root = try envs.Environment.create(a, enc.io(), null);
+    defer enc_root.destroy() catch unreachable;
+    const native_env = try budget.Budget.createEnvironment(enc_root, 128 * 1024 * 1024);
+    defer native_env.destroy() catch unreachable;
+
+    var raw_schema = model_schema.Schema.init(a);
+    defer raw_schema.deinit();
+    _ = try raw_schema.addField(.{ .name = "title", .type = .text, .indexed = true, .stored = true, .positions = true, .offsets = true });
+    _ = try raw_schema.addField(.{ .name = "body", .type = .text, .indexed = true, .stored = true, .positions = true, .offsets = true });
+
+    const sschema = try Schema.create(native_env, "doc", &raw_schema, &.{});
+    defer sschema.release();
+    const lane_limits = LaneLimits{ .heap = 32 * 1024 * 1024, .disk = 64 * 1024 * 1024, .mapping = 64 * 1024 * 1024 };
+
+    const domain: [16]u8 = @splat(0x49);
+    const boot: [16]u8 = @splat(0x91);
+
+    var filler: [1024]u8 = undefined;
+    for (&filler, 0..) |*c, idx_c| c.* = if (idx_c % 9 == 8) ' ' else 'a' + @as(u8, @intCast(idx_c % 26));
+
+    // 1. Index 160 docs (> 128 so `.idx` has multi-block skip tables + non-empty `.pos`!)
+    //    across 2 checkpoints with `max_anon_map_bytes = 1`.
+    {
+        const w = try ShardWorker.openWithProvidersOpts(
+            data_env,
+            native_env,
+            shard_dir.dir,
+            domain,
+            791,
+            0,
+            std.math.maxInt(u64),
+            boot,
+            sschema,
+            &.{},
+            lane_limits,
+            64 * 1024,
+            .{ .cipher_handle = ch },
+        );
+        defer w.destroy();
+
+        var outcomes: std.ArrayList(ItemOutcome) = .empty;
+        defer outcomes.deinit(a);
+
+        var idx: u64 = 1;
+        for (0..160) |i| {
+            var key_buf: [32]u8 = undefined;
+            const key = try std.fmt.bufPrint(&key_buf, "p-{d}", .{i});
+            const body_json = try std.fmt.allocPrint(a, "{{\"fields\":{{\"title\":\"alpha beta item{d}\",\"body\":\"search engine paged block {s}\"}}}}", .{ i, filler[0..] });
+            defer a.free(body_json);
+            const wire = try encodeTestMutation(a, .{ .domain = domain, .operation = .put, .key = .{ .kind = "doc", .key = key } }, body_json);
+            defer a.free(wire);
+            var rid_buf: [32]u8 = undefined;
+            const rid = try std.fmt.bufPrint(&rid_buf, "p491-{d}", .{idx});
+            const prep = try shard_codec.prepareSdkMutation(a, sschema, domain, rid, wire, 1 << 20);
+            defer a.free(prep.body_owned);
+            const batch = try shard_state.encodeBatch(a, 791, &.{prep.item});
+            defer batch.release();
+            outcomes.clearRetainingCapacity();
+            try w.applyCommitted(a, idx, 1, idx * 1000, batch.bytes(), &outcomes, null);
+            idx += 1;
+            if (i == 139) _ = try w.checkpoint(null);
+        }
+        _ = try w.checkpoint(null);
+        // Only compact internal `.bincol` entity-ID docvalues (~3-6 KiB) map; `.store`, `.idx`,
+        // `.pos`, `.term`, `.offsets`, `BRBLK003`, `BodyStore`, and `WAL` use 0 anon mmap!
+        try std.testing.expect(enc.mapped_anon_bytes.load(.acquire) < 16 * 1024);
+        try std.testing.expect(enc.cache_hits.load(.monotonic) > 0);
+    }
+
+    // 2. Cold restart from encrypted `BRIMAGE7` with 32 KiB cap:
+    //    verify exact term, phrase, prefix, and highlight queries!
+    {
+        const w2 = try ShardWorker.openWithProvidersOpts(
+            data_env,
+            native_env,
+            shard_dir.dir,
+            domain,
+            791,
+            0,
+            std.math.maxInt(u64),
+            boot,
+            sschema,
+            &.{},
+            lane_limits,
+            64 * 1024,
+            .{ .cipher_handle = ch },
+        );
+        defer w2.destroy();
+        try std.testing.expect(w2.adopted_restart_image);
+        try std.testing.expectEqual(@as(u64, 160), w2.indexer.current.statistics().documents);
+        try std.testing.expect(enc.mapped_anon_bytes.load(.acquire) < 16 * 1024);
+
+        var meta = meta_state.MetaState.init(a);
+        defer meta.deinit();
+        const voters = [_]t.NodeId{1};
+        const p1 = try meta_state.encodeCommand(a, .{ .put_placement = .{ .shard_id = 791, .kind = "doc", .range_first = 0, .range_last = std.math.maxInt(u64), .voters = &voters, .epoch = 1 } });
+        defer p1.release();
+        try meta.apply(1, 1, p1.bytes());
+
+        var clock: hlc.Clock = .{ .io = raw_io };
+        var router = hlc_snapshot.SnapshotRouter.init(a, 1, &clock);
+        defer router.deinit();
+        try router.observeClosed(791, w2.currentClosedTs());
+
+        const handles = [_]hlc_query_types.ShardHandle{w2.shardHandle()};
+        const senv = hlc_query_types.ExecutionEnv{ .router = &router, .meta = &meta, .local_shards = &handles };
+
+        var r_term = try hlc_query.executeSearch(a, senv, .{ .kinds = &.{"doc"}, .mode = .nrt, .query = .{ .term = .{ .field = "title", .value = "alpha" } }, .limit = 10 });
+        defer r_term.deinit();
+        try std.testing.expectEqual(@as(u64, 160), r_term.total_count);
+
+        var r_phrase = try hlc_query.executeSearch(a, senv, .{
+            .kinds = &.{"doc"},
+            .mode = .nrt,
+            .query = .{ .plan = .{ .nodes = &.{.{ .phrase = .{ .field = "body", .terms = &.{ "search", "engine", "paged" } } }}, .root = 0 } },
+            .limit = 10,
+        });
+        defer r_phrase.deinit();
+        try std.testing.expectEqual(@as(u64, 160), r_phrase.total_count);
+
+        var r_prefix = try hlc_query.executeSearch(a, senv, .{
+            .kinds = &.{"doc"},
+            .mode = .nrt,
+            .query = .{ .plan = .{ .nodes = &.{.{ .expansion = .{ .field = "title", .kind = .prefix, .text = "item15", .limit = 64 } }}, .root = 0 } },
+            .limit = 20,
+        });
+        defer r_prefix.deinit();
+        try std.testing.expectEqual(@as(u64, 11), r_prefix.total_count); // item15 + item150..159
+
+        var r_hl = try hlc_query.executeSearch(a, senv, .{
+            .kinds = &.{"doc"},
+            .mode = .nrt,
+            .query = .{ .term = .{ .field = "title", .value = "item155" } },
+            .limit = 5,
+            .highlight = .{ .fields = &.{"title"} },
+        });
+        defer r_hl.deinit();
+        try std.testing.expectEqual(@as(u64, 1), r_hl.total_count);
+        try std.testing.expectEqualStrings("p-155", r_hl.hits[0].key);
+        try std.testing.expect(enc.mapped_anon_bytes.load(.acquire) < 16 * 1024);
+    }
+}
+
 test "ZS-355 ShardWorker create-delete churn bounds ShardState RAM, shard.ckpt, and derived LSM .entities/.sources/.reverse disk" {
     const a = std.testing.allocator;
     const io = std.testing.io;

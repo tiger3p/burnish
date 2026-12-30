@@ -761,12 +761,20 @@ fn handleMutate(self: *ClusterNode, out_env: *envs.Environment, call: *const nat
     var final_ts: hlc.Timestamp = if (oc.replayed) oc.hlc_ts else @max(oc.hlc_ts, commit_ts);
     if (applied and !oc.replayed and local_emitted_rev) {
         if (local_commit_idx != 0) {
-            reverse_coordinator.waitOriginDrain(self, .{ .shard_id = shard_id, .index = local_commit_idx });
+            switch (reverse_coordinator.waitOriginDrain(self, .{ .shard_id = shard_id, .index = local_commit_idx })) {
+                .synced => |rev_ts| if (rev_ts > final_ts) {
+                    final_ts = rev_ts;
+                },
+                .deferred => std.log.warn(
+                    "ClusterNode cross-shard reverse drain deferred shard={d} index={d}; fresh/at_least relational reads will fail closed until target recovers",
+                    .{ shard_id, local_commit_idx },
+                ),
+            }
         } else {
             reverse_coordinator.waitRemoteDrain(self);
+            const rev_ts = self.rev.last_commit_ts.load(.acquire);
+            if (rev_ts > final_ts) final_ts = rev_ts;
         }
-        const rev_ts = self.rev.last_commit_ts.load(.acquire);
-        if (rev_ts > final_ts) final_ts = rev_ts;
         _ = try self.raft_host.clock.observeCommitted(final_ts);
     }
     const rejection: wire.types.Rejection = switch (oc.tag) {

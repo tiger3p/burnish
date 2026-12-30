@@ -5,6 +5,7 @@ on:
     branches: [main]
     tags: ["v*"]
   pull_request:
+  workflow_dispatch:
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
@@ -12,24 +13,13 @@ concurrency:
 
 jobs:
   zig-test:
-    name: Zig Build & Tests (${{ matrix.os }})
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-latest, macos-latest]
-    runs-on: ${{ matrix.os }}
+    name: Zig Build & Tests (ubuntu-latest)
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
 
-      - name: Install OpenSSL 3 (Linux)
-        if: runner.os == 'Linux'
+      - name: Install OpenSSL 3
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends pkg-config libssl-dev
-
-      - name: Install OpenSSL 3 (macOS)
-        if: runner.os == 'macOS'
-        run: |
-          brew install pkg-config openssl@3
-          echo "PKG_CONFIG_PATH=$(brew --prefix openssl@3)/lib/pkgconfig:${PKG_CONFIG_PATH:-}" >> "$GITHUB_ENV"
 
       - name: Setup Zig 0.17.1
         uses: mlugg/setup-zig@v2
@@ -45,13 +35,40 @@ jobs:
       - name: Run client SDK, HTTP gateway, and C ABI tests
         run: zig build test-client --summary all
 
-      - name: Run live E2E suites (DX-2 & LANG-1)
+      - name: Run deterministic Raft simulation (DST)
+        run: zig build test-raft-dst -Dseeds=32 -Dhost-seeds=16 --summary all
+
+      - name: Run live E2E suites (DX-2, DX-3 C/Python, LANG-1)
         run: |
           zig build test-product-e2e -Dtest-filter="DX-2" --summary all
+          zig build test-product-e2e -Dtest-filter="DX-3" --summary all
           zig build test-product-e2e -Dtest-filter="LANG-1" --summary all
 
-  ui-build:
-    name: Admin Console UI (TypeScript + Vite)
+  zig-test-macos:
+    name: Zig Build & Tests (macos-latest)
+    if: github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/v')
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install OpenSSL 3
+        run: |
+          brew install pkg-config openssl@3
+          echo "PKG_CONFIG_PATH=$(brew --prefix openssl@3)/lib/pkgconfig:${PKG_CONFIG_PATH:-}" >> "$GITHUB_ENV"
+
+      - name: Setup Zig 0.17.1
+        uses: mlugg/setup-zig@v2
+        with:
+          version: 0.17.1
+
+      - name: Build and run core test suites
+        run: |
+          zig build --summary all
+          zig build test-product-unit --summary all
+          zig build test-client --summary all
+
+  ui-and-ts:
+    name: Admin Console UI & TypeScript SDK
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -60,8 +77,11 @@ jobs:
           node-version: 22
           cache: npm
           cache-dependency-path: ui/package-lock.json
-      - name: Install & build Admin Console
+      - name: Test TypeScript SDK bindings
+        run: node --experimental-strip-types --test bindings/typescript/burnish_client.test.ts
+      - name: Test & build Admin Console UI
         working-directory: ui
         run: |
           npm ci --no-audit --no-fund
+          npm test
           npm run build

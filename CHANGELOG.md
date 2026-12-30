@@ -2,6 +2,21 @@
 
 All notable changes to Burnish are documented in this file.
 
+## [0.2.0] - 2026-12-30
+
+Synchronized release of **Burnish** (`v0.2.0`) with [Wimble](https://github.com/tiger3p/wimble) (`v0.2.0`).
+
+### Added
+- **Cross-shard reverse-edge consistency barrier (`ZS-490`)**: Exact per-origin `DrainResult` (`.synced(ts)` vs `.deferred`) and per-`(source_shard, target_shard)` `waitReverseBarrier` (`ShardQueryOp.reverse_barrier = 15`, `RpcStatus.read_unavailable = 37`) close `[T1, T2)` forward/reverse snapshot asymmetry across nodes and fail closed with `ReadUnavailable` on `.fresh`/`.at_least` relational and `include` queries whenever participating target shards have deferred or resyncing reverse batches, while keeping `.nrt`, non-relational, single-shard, and unrelated-target queries unaffected.
+- **Block-paged `BREAT002` encrypted storage (`ZS-491`)**: Consumes Wimble `v0.2.0` paged `.term`, `.idx`, `.pos`, `.offsets`, and `.store` readers alongside Burnish `BRBLK003` paged maps (including positional streaming fallback on map index generation), eliminating whole-file `MAP_ANONYMOUS` allocations across text/stored/offset/map files under at-rest encryption while keeping plaintext zero-copy `mmap` untouched.
+- **Release & CI automation (`ZS-489`)**: Tag-triggered multi-arch (`linux/amd64`, `linux/arm64`) GHCR release workflow (`.github/workflows/release.yml`), expanded push CI (`test-raft-dst`, C/Python `DX-3`, TypeScript SDK unit tests, React UI `vitest` + build), and MCP parity (`get_entity` `source` array/object projection + `patch_entity` atomic `inc`).
+
+### Changed
+- **Unified Query DSL & response key consistency (`ZS-485`..`ZS-488`)**: Standardized search hit document key to `source` across HTTP/SDK/UI/MCP, unified query/aggregation/relation DSL validation, and hardened error propagation across cluster control, rebalancing, storage, and HTTP gateway layers.
+
+### Fixed
+- **PeerRpc teardown UAF**: `PeerRpc.destroy()` now joins all inbound `readerLoop` threads before freeing any `ReaderCtx`, preventing exiting reader threads from dereferencing freed sibling `ReaderCtx` entries during concurrent node shutdown/restart.
+
 ## [0.1.0] - 2026-12-29
 
 Initial public release of **Burnish** (`v0.1.0`), consuming the standalone pure-Zig [Wimble](https://github.com/tiger3p/wimble) (`v0.1.0`) search kernel.

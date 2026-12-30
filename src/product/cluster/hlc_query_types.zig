@@ -701,6 +701,7 @@ pub const KeySet = struct {
 pub const ShardWaiter = struct {
     context: *anyopaque,
     wait_closed: *const fn (ctx: *anyopaque, shard_id: u64, read_ts: hlc.Timestamp, timeout_ns: u64) anyerror!void,
+    wait_reverse_barrier: ?*const fn (ctx: *anyopaque, shard_ids: []const u64, read_ts: hlc.Timestamp, timeout_ns: u64) anyerror!hlc.Timestamp = null,
 };
 
 /// Optional single-pass `agg_tree` partial sink passed through `ExecutionEnv`

@@ -165,7 +165,7 @@ pub fn collectWithNativeOpts(a: A, workspace: A, schema: *const Schema, stats: *
                     while (try it.nextFiltered(&scoped_matcher)) |entry| {
                         try execution.charge(entry.term.len + 1);
                         if (skip_stats_lookup) {
-                            const seg_df: u64 = try posting_codec.postingsDocFreq(seg.idx_map.bytes(), entry.postings_offset);
+                            const seg_df: u64 = try posting_codec.postingsDocFreqSource(seg.idx_reader.byteSource(), entry.postings_offset);
                             if (seg_df == 0) continue;
                             if (seen_counts.getPtr(entry.term)) |existing| {
                                 existing.documents += seg_df;

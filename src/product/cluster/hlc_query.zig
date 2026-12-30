@@ -247,20 +247,24 @@ pub fn executeSearch(
                 try all_kinds.append(a, k);
             }
         }
+        var poly_rel = false;
         for (eff_req.relations.stages) |st| {
-            if (st.target_kind.len != 0 and !seen.contains(st.target_kind)) {
+            if (st.target_kind.len == 0) {
+                poly_rel = true;
+            } else if (!seen.contains(st.target_kind)) {
                 try seen.put(a, st.target_kind, {});
                 try all_kinds.append(a, st.target_kind);
             }
         }
-        if (eff_req.include.len != 0) {
-            const poly_inc = try include_exec.collectIncludeTargetKinds(a, eff_req.include, &seen, &all_kinds);
-            if (poly_inc) {
-                for (avail_owned.items) |k| {
-                    if (!seen.contains(k)) {
-                        try seen.put(a, k, {});
-                        try all_kinds.append(a, k);
-                    }
+        const poly_inc = if (eff_req.include.len != 0)
+            try include_exec.collectIncludeTargetKinds(a, eff_req.include, &seen, &all_kinds)
+        else
+            false;
+        if (poly_rel or poly_inc) {
+            for (avail_owned.items) |k| {
+                if (!seen.contains(k)) {
+                    try seen.put(a, k, {});
+                    try all_kinds.append(a, k);
                 }
             }
         }
@@ -285,27 +289,45 @@ pub fn executeSearch(
     else
         null;
     defer if (all_plan_opt) |*p| p.deinit();
-    const read_ts = env.exact_read_ts orelse all_plan_opt.?.read_ts;
+    var read_ts = env.exact_read_ts orelse all_plan_opt.?.read_ts;
 
     // Wait locally for `closed_ts >= read_ts` ONLY when `wait_for_closed` is true
     // (`.fresh`/`.at_least`); `.nrt` and `exact_read_ts` continuations never wait.
+    // For multi-shard relational/include queries under `.fresh`/`.at_least`, also run
+    // the cross-shard reverse barrier (`ZS-490`) so `[T1, T2)` forward/reverse
+    // asymmetry is closed and deferred target reverse batches fail closed.
     if (env.exact_read_ts == null) {
         if (all_plan_opt) |all_plan| {
             if (all_plan.wait_for_closed) {
                 if (env.waiter) |w| {
-                    for (all_plan.targets) |tgt| {
-                        if (qt.findShardHandle(env.local_shards, tgt.shard_id) != null) {
-                            const wait_ns: u64 = if (env.deadline_ns) |dl| blk_dl: {
-                                if (env.io) |io| {
-                                    const now_ns = std.Io.Clock.awake.now(io).nanoseconds;
-                                    if (dl <= now_ns) return error.DeadlineExceeded;
-                                    const rem: u64 = std.math.cast(u64, dl - now_ns) orelse std.math.maxInt(u64);
-                                    break :blk_dl @min(rem, 5 * std.time.ns_per_s);
-                                }
-                                break :blk_dl 5 * std.time.ns_per_s;
-                            } else 5 * std.time.ns_per_s;
-                            try w.wait_closed(w.context, tgt.shard_id, read_ts, wait_ns);
+                    const need_rev_barrier = (!eff_req.relations.empty() or eff_req.include.len != 0) and all_plan.targets.len > 1 and w.wait_reverse_barrier != null;
+                    const sids_buf: []u64 = if (need_rev_barrier) blk_sb: {
+                        const arr = try pa.alloc(u64, all_plan.targets.len);
+                        for (all_plan.targets, arr) |tgt, *dst| dst.* = tgt.shard_id;
+                        break :blk_sb arr;
+                    } else &.{};
+                    var pass: usize = 0;
+                    while (true) : (pass += 1) {
+                        const wait_ns: u64 = if (env.deadline_ns) |dl| blk_dl: {
+                            if (env.io) |io| {
+                                const now_ns = std.Io.Clock.awake.now(io).nanoseconds;
+                                if (dl <= now_ns) return error.DeadlineExceeded;
+                                const rem: u64 = std.math.cast(u64, dl - now_ns) orelse std.math.maxInt(u64);
+                                break :blk_dl @min(rem, 5 * std.time.ns_per_s);
+                            }
+                            break :blk_dl 5 * std.time.ns_per_s;
+                        } else 5 * std.time.ns_per_s;
+
+                        for (all_plan.targets) |tgt| {
+                            if (qt.findShardHandle(env.local_shards, tgt.shard_id) != null) {
+                                try w.wait_closed(w.context, tgt.shard_id, read_ts, wait_ns);
+                            }
                         }
+                        if (!need_rev_barrier) break;
+                        const synced_ts = try w.wait_reverse_barrier.?(w.context, sids_buf, read_ts, wait_ns);
+                        if (synced_ts <= read_ts) break;
+                        if (pass >= 3) return error.ReadUnavailable;
+                        read_ts = synced_ts;
                     }
                 }
             }

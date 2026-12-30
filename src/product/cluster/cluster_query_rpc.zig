@@ -73,6 +73,7 @@ pub const ShardQueryOp = enum(u8) {
     query_eviction_lease = 11,
     expand_relation_stable_ids = 13,
     agg_tree = 14,
+    reverse_barrier = 15,
 };
 
 /// Per-op trailing extension tag bytes (wire-stable; scoped per op to avoid ambiguity).
@@ -130,6 +131,7 @@ pub fn waiter(node: *ClusterNode) hlc_query_types.ShardWaiter {
     return .{
         .context = node,
         .wait_closed = localWaitClosed,
+        .wait_reverse_barrier = localAndRemoteWaitReverseBarrier,
     };
 }
 
@@ -275,6 +277,53 @@ fn localWaitClosed(ptr: *anyopaque, shard_id: u64, read_ts: hlc.Timestamp, timeo
     try self.router.observeClosed(shard_id, w.currentClosedTs());
 }
 
+fn localAndRemoteWaitReverseBarrier(
+    ptr: *anyopaque,
+    shard_ids: []const u64,
+    read_ts: hlc.Timestamp,
+    timeout_ns: u64,
+) anyerror!hlc.Timestamp {
+    const self: *ClusterNode = @ptrCast(@alignCast(ptr));
+    const reverse_coordinator = @import("reverse_coordinator.zig");
+    var max_synced: hlc.Timestamp = read_ts;
+    const deadline_ns = std.Io.Clock.awake.now(self.io).nanoseconds + @as(i96, @intCast(@min(timeout_ns, 5 * std.time.ns_per_s)));
+    for (shard_ids) |src_sid| {
+        const now = std.Io.Clock.awake.now(self.io).nanoseconds;
+        if (now >= deadline_ns) return error.ReadUnavailable;
+        const rem_ns: u64 = @intCast(deadline_ns - now);
+
+        if (self.retainLocalShardFast(src_sid)) |w| {
+            defer self.releaseShardWorker(w);
+            if (w.is_leader_atomic.load(.acquire)) {
+                if (w.currentClosedTs() < read_ts) triggerClosedAdvance(self, w, src_sid, read_ts);
+                try w.waitClosed(read_ts, rem_ns);
+                const synced = try reverse_coordinator.waitReverseBarrier(self, src_sid, shard_ids, read_ts, rem_ns);
+                if (synced > max_synced) max_synced = synced;
+                continue;
+            }
+        }
+
+        // Source shard leader is remote: execute `ShardQueryOp.reverse_barrier` (`op = 15`)
+        // failing over across voters until the shard leader answers or fails closed.
+        var req_w = codec.Writer{ .allocator = self.allocator };
+        defer req_w.deinit();
+        try req_w.int(u8, @intFromEnum(ShardQueryOp.reverse_barrier));
+        try req_w.int(u64, src_sid);
+        try req_w.int(u64, read_ts);
+        try req_w.int(u32, @intCast(@min(@max(rem_ns / std.time.ns_per_ms, 1), 5000)));
+        try req_w.int(u32, try checkedU32(shard_ids.len));
+        for (shard_ids) |tsid| try req_w.int(u64, tsid);
+
+        const reply = try callRemoteShardQuery(self, src_sid, req_w.bytes.items, rem_ns);
+        defer self.allocator.free(reply);
+        var r = codec.Reader{ .bytes = reply };
+        const synced = try r.int(u64);
+        try r.end();
+        if (synced > max_synced) max_synced = synced;
+    }
+    return max_synced;
+}
+
 fn isDeterministicQueryError(err: anyerror) bool {
     return switch (err) {
         error.QueryTooComplex,
@@ -284,6 +333,7 @@ fn isDeterministicQueryError(err: anyerror) bool {
         error.CostTooLarge,
         error.ScriptStackExceeded,
         error.SearchCancelled,
+        error.ReadUnavailable,
         => true,
         else => gw_output.errorCode(err) == .invalid_input,
     };
@@ -2008,10 +2058,11 @@ pub fn onPeerShardQuery(ptr: *anyopaque, a: A, _: t.NodeId, payload: []const u8)
     var w = codec.Writer{ .allocator = a };
     errdefer w.deinit();
 
-    // Pre-snapshot metadata / lease ops do not wait on `closed_ts` or pin a `Generation`.
+    // Pre-snapshot metadata / lease / barrier ops do not pin a `Generation`.
     switch (op) {
         .lookup_idempotency => return handleLookupIdempotency(self, a, w_ptr, &r, &w),
         .query_eviction_lease => return handleQueryEvictionLease(a, w_ptr, &r, &w),
+        .reverse_barrier => return handleReverseBarrier(self, a, w_ptr, shard_id, read_ts, &r, &w),
         else => {},
     }
 
@@ -2036,7 +2087,7 @@ pub fn onPeerShardQuery(ptr: *anyopaque, a: A, _: t.NodeId, payload: []const u8)
         .body_epoch = body_epoch,
     };
     return switch (op) {
-        .lookup_idempotency, .query_eviction_lease => unreachable,
+        .lookup_idempotency, .query_eviction_lease, .reverse_barrier => unreachable,
         .stats => handleShardStats(ctx, &r, &w),
         .fragment => handleShardFragment(ctx, &r, &w),
         .expand_relation => handleExpandRelation(ctx, &r, &w),
@@ -2049,6 +2100,35 @@ pub fn onPeerShardQuery(ptr: *anyopaque, a: A, _: t.NodeId, payload: []const u8)
         .fetch_revisions => handleFetchRevisions(ctx, &r, &w),
         .agg_tree => handleAggTree(ctx, &r, &w),
     };
+}
+
+fn handleReverseBarrier(
+    self: *ClusterNode,
+    a: A,
+    w_ptr: *ShardWorker,
+    shard_id: u64,
+    read_ts: hlc.Timestamp,
+    r: *codec.Reader,
+    w: *codec.Writer,
+) ![]u8 {
+    if (!w_ptr.is_leader_atomic.load(.acquire)) return error.NotLeader;
+    const timeout_ms = try r.int(u32);
+    const n_tgts = try r.count(8);
+    if (n_tgts > 1024) return error.InvalidReadRequest;
+    const tgts = try a.alloc(u64, n_tgts);
+    defer a.free(tgts);
+    for (tgts) |*dst| dst.* = try r.int(u64);
+    try r.end();
+
+    const capped_ns: u64 = @as(u64, @min(@max(timeout_ms, 1), 5000)) * std.time.ns_per_ms;
+    if (w_ptr.currentClosedTs() < read_ts) {
+        triggerClosedAdvance(self, w_ptr, shard_id, read_ts);
+        try w_ptr.waitClosed(read_ts, capped_ns);
+    }
+    const reverse_coordinator = @import("reverse_coordinator.zig");
+    const synced_ts = try reverse_coordinator.waitReverseBarrier(self, shard_id, tgts, read_ts, capped_ns);
+    try w.int(u64, synced_ts);
+    return w.bytes.toOwnedSlice(a);
 }
 
 fn handleLookupIdempotency(self: *ClusterNode, a: A, w_ptr: *ShardWorker, r: *codec.Reader, w: *codec.Writer) ![]u8 {

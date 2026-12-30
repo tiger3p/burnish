@@ -16,7 +16,7 @@ import readline from "node:readline";
 
 const SERVER_INFO = {
   name: "burnish-mcp",
-  version: "0.1.0",
+  version: "0.2.0",
 };
 
 const SUPPORTED_PROTOCOL_VERSIONS = ["2025-03-26", "2024-11-05"];
@@ -32,7 +32,7 @@ const TOOLS = [
   {
     name: "search",
     description:
-      "Execute a Burnish Query DSL v2 search (Pipeline: let, query, filter, retrieve [vector/lexical/hybrid RRF+DBSF/rerank], score, sort, collapse, min_score, aggs, suggest, source, select, include, highlight, explain, offset, limit, page). Defaults to mode='fresh' for immediate read-your-writes consistency.",
+      "Execute a Burnish Query DSL search (Pipeline: let, query, filter, retrieve [vector/lexical/hybrid RRF+DBSF/rerank], score, sort, collapse, min_score, aggs, suggest, source, select, include, highlight, explain, offset, limit, page). Defaults to mode='fresh' for immediate read-your-writes consistency.",
     inputSchema: {
       type: "object",
       properties: {
@@ -47,7 +47,7 @@ const TOOLS = [
         },
         query: {
           description:
-            "Burnish Query DSL v2 Predicate (e.g. 'match_all', {\"match\":{\"field\":\"body\",\"text\":\"burnish\"}}, {\"and\":[..., {\"relation\":{...}}]}, {\"or\":[...]}).",
+            "Burnish Query DSL Predicate (e.g. 'match_all', {\"match\":{\"field\":\"body\",\"text\":\"burnish\"}}, {\"and\":[..., {\"relation\":{...}}]}, {\"or\":[...]}).",
         },
         filter: {
           description:
@@ -146,9 +146,9 @@ const TOOLS = [
           description: "Read visibility mode ('fresh' or 'nrt').",
         },
         source: {
-          type: "boolean",
           default: true,
-          description: "Whether to include stored fields and references.",
+          description:
+            "Optional source projection: boolean, non-empty string[] of included field names, or {includes?, excludes?, include_references?}.",
         },
       },
       required: ["kind", "key"],
@@ -186,6 +186,10 @@ const TOOLS = [
         kind: { type: "string", minLength: 1 },
         key: { type: "string", minLength: 1 },
         fields: { type: "object", description: "Fields to update." },
+        inc: {
+          type: "object",
+          description: "Atomic numeric increments (u64/i64/f64/f32 delta map applied server-side without read-modify-write).",
+        },
         clear: { type: "array", items: { type: "string" }, description: "Field names to clear." },
         reference_edits: {
           type: "array",
@@ -362,13 +366,43 @@ async function handleToolCall(name, args) {
       if (mode !== "fresh" && mode !== "nrt") {
         throw new Error("'mode' must be 'fresh' or 'nrt'");
       }
-      if (input.source !== undefined && typeof input.source !== "boolean") {
-        throw new Error("'source' must be a boolean");
+      const queryParts = [`mode=${encodeURIComponent(mode)}`];
+      if (input.source !== undefined) {
+        if (typeof input.source === "boolean") {
+          queryParts.push(`source=${input.source ? "true" : "false"}`);
+        } else if (Array.isArray(input.source)) {
+          if (input.source.length === 0 || !input.source.every((s) => typeof s === "string" && s.length > 0)) {
+            throw new Error("'source' array must contain non-empty field name strings");
+          }
+          queryParts.push(`source_includes=${input.source.map((s) => encodeURIComponent(s)).join(",")}`);
+        } else if (input.source && typeof input.source === "object") {
+          const allowed = new Set(["includes", "excludes", "include_references"]);
+          for (const k of Object.keys(input.source)) {
+            if (!allowed.has(k)) throw new Error(`unknown 'source' key '${k}'`);
+          }
+          if (input.source.includes !== undefined) {
+            if (!Array.isArray(input.source.includes) || input.source.includes.length === 0 || !input.source.includes.every((s) => typeof s === "string" && s.length > 0)) {
+              throw new Error("'source.includes' must be a non-empty array of field names");
+            }
+            queryParts.push(`source_includes=${input.source.includes.map((s) => encodeURIComponent(s)).join(",")}`);
+          }
+          if (input.source.excludes !== undefined) {
+            if (!Array.isArray(input.source.excludes) || input.source.excludes.length === 0 || !input.source.excludes.every((s) => typeof s === "string" && s.length > 0)) {
+              throw new Error("'source.excludes' must be a non-empty array of field names");
+            }
+            queryParts.push(`source_excludes=${input.source.excludes.map((s) => encodeURIComponent(s)).join(",")}`);
+          }
+          if (input.source.include_references !== undefined) {
+            if (typeof input.source.include_references !== "boolean") {
+              throw new Error("'source.include_references' must be a boolean");
+            }
+            queryParts.push(`include_references=${input.source.include_references ? "true" : "false"}`);
+          }
+        } else {
+          throw new Error("'source' must be a boolean, non-empty string[], or {includes?, excludes?, include_references?}");
+        }
       }
-      const params = new URLSearchParams();
-      params.set("mode", mode);
-      if (input.source !== undefined) params.set("source", String(input.source));
-      const urlPath = `/v1/entities/${encodeURIComponent(kind)}/${encodeURIComponent(key)}?${params.toString()}`;
+      const urlPath = `/v1/entities/${encodeURIComponent(kind)}/${encodeURIComponent(key)}?${queryParts.join("&")}`;
       const res = await httpRequest("GET", urlPath);
       const isNotFoundEntity = res.status === 404 && res.data && res.data.found === false;
       return { ok: res.ok || isNotFoundEntity, status: res.status, result: res.data };
@@ -395,11 +429,11 @@ async function handleToolCall(name, args) {
       const kind = requireEntitySegment(input.kind, "kind");
       const key = requireEntitySegment(input.key, "key");
       const body = {};
-      for (const k of ["fields", "clear", "reference_edits", "ttl_ms"]) {
+      for (const k of ["fields", "inc", "clear", "reference_edits", "ttl_ms"]) {
         if (input[k] !== undefined) body[k] = input[k];
       }
       if (Object.keys(body).length === 0) {
-        throw new Error("patch_entity requires at least one of fields, clear, reference_edits, or ttl_ms");
+        throw new Error("patch_entity requires at least one of fields, inc, clear, reference_edits, or ttl_ms");
       }
       const res = await httpRequest(
         "PATCH",

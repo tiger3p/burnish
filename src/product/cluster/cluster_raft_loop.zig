@@ -70,7 +70,7 @@ const ShardApplyJob = struct {
                 .{ .shard_id = worker.shard_id, .index = qc.index }
             else
                 null;
-            if (emit_origin) |orig| reverse_coordinator.beginOrigin(node, orig);
+            if (emit_origin) |orig| reverse_coordinator.beginOriginWithHlc(node, orig, qc.commit_ts);
             if (apply_err == null) {
                 if (qc.payload) |p| {
                     // Capture outgoing cross-shard reverse deltas on both leader (to ship now)
@@ -148,13 +148,12 @@ const ShardApplyJob = struct {
 
             if (qc.is_local_rev) {
                 if (apply_err == null) {
-                    reverse_coordinator.observeCommitTs(node, qc.commit_ts);
-                    if (qc.local_rev_source_shard != 0) {
-                        reverse_coordinator.ackOrigin(node, .{
-                            .shard_id = qc.local_rev_source_shard,
-                            .index = qc.local_rev_source_index,
-                        });
-                    }
+                    const orig_opt: ?reverse_coordinator.ReverseOrigin = if (qc.local_rev_source_shard != 0)
+                        .{ .shard_id = qc.local_rev_source_shard, .index = qc.local_rev_source_index }
+                    else
+                        null;
+                    reverse_coordinator.observeOriginCommit(node, worker.shard_id, orig_opt, &.{}, qc.commit_ts);
+                    reverse_coordinator.ackOriginForTarget(node, worker.shard_id, orig_opt);
                 }
                 reverse_coordinator.subInflight(node, 1);
             }
@@ -1915,8 +1914,8 @@ pub fn drainCommittedLocked(
                 self.router.observeClosed(sid, worker.currentClosedTs()) catch {};
             }
             if (is_local_rev) {
-                reverse_coordinator.observeCommitTs(self, c.commit_ts);
-                reverse_coordinator.ackOrigin(self, local_rev_origin);
+                reverse_coordinator.observeOriginCommit(self, sid, local_rev_origin, &.{}, c.commit_ts);
+                reverse_coordinator.ackOriginForTarget(self, sid, local_rev_origin);
                 reverse_coordinator.subInflight(self, 1);
             }
             if (self.inflight_waiters.fetchRemove(.{ .group = c.group, .index = c.index })) |kv| {

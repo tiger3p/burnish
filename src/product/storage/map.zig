@@ -421,39 +421,82 @@ fn writeFile(a: A, input: anytype, plan: Plan, role: Role, tier: WriteTier, bind
         try sink.put(index_data.items);
         for (index_offsets.items) |off| try sink.int(u32, off);
     } else if (num_blocks > 0) {
-        // Allocator-free fallback: scan written blocks once via mmap.
+        // Positional streaming fallback: scan written blocks without whole-file `mmap`
+        // (keeps both plaintext and `BREAT002` encrypted writes bounded in RAM).
         try sink.flush();
-        const body_size = std.math.cast(usize, actual_index_offset) orelse return error.MapTooLarge;
-        var body = try file.createMemoryMap(io, .{ .len = body_size, .protection = .{ .read = true, .write = false } });
-        defer body.destroy(io);
+        const body_size = actual_index_offset;
         var fallback_dec: ?zstd.Decompressor = null;
         defer if (fallback_dec) |*d| d.deinit();
 
+        const readFirstKey = struct {
+            fn nextBlock(
+                alloc: A,
+                dec: *?zstd.Decompressor,
+                io_: std.Io,
+                f: std.Io.File,
+                bsize: u64,
+                off: u64,
+                bbuf: *[blk_codec.target_block_bytes]u8,
+                cbuf: *[lz4_block_bound]u8,
+                oversized_out: *?[]u8,
+            ) !struct { fkey: []const u8, next_off: u64 } {
+                oversized_out.* = null;
+                if (bsize - off < block_header_bytes) return error.ChangedMapInput;
+                var hdr: [block_header_bytes]u8 = undefined;
+                if ((f.readPositionalAll(io_, &hdr, off) catch return error.ChangedMapInput) != block_header_bytes) return error.ChangedMapInput;
+                const raw_len: usize = read(u32, &hdr, 0);
+                const word = read(u32, &hdr, 4);
+                const ckind = decodeCodec(word) catch return error.ChangedMapInput;
+                const stored_len: usize = word & max_stored_len;
+                if (stored_len == 0 or stored_len > bsize - off - block_header_bytes) return error.ChangedMapInput;
+                const next_off = off + block_header_bytes + stored_len;
+
+                const payload: []const u8 = if (stored_len <= cbuf.len) blk_s: {
+                    if ((f.readPositionalAll(io_, cbuf[0..stored_len], off + block_header_bytes) catch return error.ChangedMapInput) != stored_len) return error.ChangedMapInput;
+                    break :blk_s cbuf[0..stored_len];
+                } else {
+                    if (ckind != .raw) return error.ChangedMapInput;
+                    // Oversized raw block: decode first-entry varint header + key directly.
+                    var ehdr: [15]u8 = undefined;
+                    const want_hdr: usize = @min(stored_len, ehdr.len);
+                    if ((f.readPositionalAll(io_, ehdr[0..want_hdr], off + block_header_bytes) catch return error.ChangedMapInput) != want_hdr) return error.ChangedMapInput;
+                    var pos: usize = 0;
+                    const shared = blk_codec.decodeVarint(ehdr[0..want_hdr], &pos) catch return error.ChangedMapInput;
+                    const unshared = blk_codec.decodeVarint(ehdr[0..want_hdr], &pos) catch return error.ChangedMapInput;
+                    _ = blk_codec.decodeVarint(ehdr[0..want_hdr], &pos) catch return error.ChangedMapInput;
+                    if (shared != 0 or unshared > stored_len - pos) return error.ChangedMapInput;
+                    const key_buf = try alloc.alloc(u8, unshared);
+                    errdefer alloc.free(key_buf);
+                    if ((f.readPositionalAll(io_, key_buf, off + block_header_bytes + pos) catch return error.ChangedMapInput) != unshared) return error.ChangedMapInput;
+                    oversized_out.* = key_buf;
+                    return .{ .fkey = key_buf, .next_off = next_off };
+                };
+
+                const block_slice: []const u8 = if (ckind != .raw) blk_d: {
+                    if (raw_len > blk_codec.target_block_bytes) return error.ChangedMapInput;
+                    if (ckind == .zstd) {
+                        decompressBlock(alloc, dec, ckind, payload, bbuf[0..raw_len]) catch return error.ChangedMapInput;
+                    } else {
+                        lz4.lz4Decompress(payload, bbuf[0..raw_len]) catch return error.ChangedMapInput;
+                    }
+                    break :blk_d bbuf[0..raw_len];
+                } else payload;
+                const fkey = blk_codec.firstKey(block_slice) catch return error.ChangedMapInput;
+                return .{ .fkey = fkey, .next_off = next_off };
+            }
+        }.nextBlock;
+
         // Pass 1: emit index entries.
-        var off: usize = header_bytes;
+        var off: u64 = header_bytes;
         var seen: u32 = 0;
         while (off < body_size) {
-            if (body_size - off < block_header_bytes) return error.ChangedMapInput;
-            const raw_len: usize = read(u32, body.memory, off);
-            const word = read(u32, body.memory, off + 4);
-            const ckind = decodeCodec(word) catch return error.ChangedMapInput;
-            const stored_len: usize = word & max_stored_len;
-            if (stored_len > body_size - off - block_header_bytes) return error.ChangedMapInput;
-            const payload = body.memory[off + block_header_bytes ..][0..stored_len];
-            const block_slice: []const u8 = if (ckind != .raw) blk_d: {
-                if (raw_len > blk_codec.target_block_bytes) return error.ChangedMapInput;
-                if (ckind == .zstd) {
-                    decompressBlock(a, &fallback_dec, ckind, payload, block_buf[0..raw_len]) catch return error.ChangedMapInput;
-                } else {
-                    lz4.lz4Decompress(payload, block_buf[0..raw_len]) catch return error.ChangedMapInput;
-                }
-                break :blk_d block_buf[0..raw_len];
-            } else payload;
-            const fkey = blk_codec.firstKey(block_slice) catch return error.ChangedMapInput;
+            var big: ?[]u8 = null;
+            defer if (big) |b| a.free(b);
+            const rec = try readFirstKey(a, &fallback_dec, io, file, body_size, off, &block_buf, &comp_buf, &big);
             try sink.int(u64, off);
-            try sink.int(u32, @intCast(fkey.len));
-            try sink.put(fkey);
-            off += block_header_bytes + stored_len;
+            try sink.int(u32, @intCast(rec.fkey.len));
+            try sink.put(rec.fkey);
+            off = rec.next_off;
             seen += 1;
         }
         if (seen != num_blocks or off != body_size) return error.ChangedMapInput;
@@ -462,23 +505,12 @@ fn writeFile(a: A, input: anytype, plan: Plan, role: Role, tier: WriteTier, bind
         off = header_bytes;
         var rel: u32 = 0;
         while (off < body_size) {
-            const raw_len: usize = read(u32, body.memory, off);
-            const word = read(u32, body.memory, off + 4);
-            const ckind = decodeCodec(word) catch return error.ChangedMapInput;
-            const stored_len: usize = word & max_stored_len;
-            const payload = body.memory[off + block_header_bytes ..][0..stored_len];
-            const block_slice: []const u8 = if (ckind != .raw) blk_d: {
-                if (ckind == .zstd) {
-                    decompressBlock(a, &fallback_dec, ckind, payload, block_buf[0..raw_len]) catch return error.ChangedMapInput;
-                } else {
-                    lz4.lz4Decompress(payload, block_buf[0..raw_len]) catch return error.ChangedMapInput;
-                }
-                break :blk_d block_buf[0..raw_len];
-            } else payload;
-            const fkey = blk_codec.firstKey(block_slice) catch return error.ChangedMapInput;
+            var big: ?[]u8 = null;
+            defer if (big) |b| a.free(b);
+            const rec = try readFirstKey(a, &fallback_dec, io, file, body_size, off, &block_buf, &comp_buf, &big);
             try sink.int(u32, rel);
-            rel += @intCast(12 + fkey.len);
-            off += block_header_bytes + stored_len;
+            rel += @intCast(12 + rec.fkey.len);
+            off = rec.next_off;
         }
     }
 

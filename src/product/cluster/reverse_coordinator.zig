@@ -42,6 +42,61 @@ pub const ReverseOrigin = struct {
     index: u64,
 };
 
+pub const OriginTargetKey = struct {
+    origin: ReverseOrigin,
+    target_shard_id: u64,
+};
+
+pub const DrainResult = union(enum) {
+    /// All cross-shard reverse batches emitted by this origin committed on their
+    /// target shards; payload is the exact maximum target commit HLC (`0` if none).
+    synced: hlc.Timestamp,
+    /// At least one target shard deferred into `retry_remote_revs`/`resync_pending`
+    /// or timed out; `.fresh`/`.at_least` relational reads will fail closed until caught up.
+    deferred,
+};
+
+pub const PairDeliverySample = struct {
+    source_hlc: hlc.Timestamp = 0,
+    target_ts: hlc.Timestamp = 0,
+};
+
+pub const PairDeliveryRing = struct {
+    samples: [16]PairDeliverySample = @splat(.{}),
+    next: u8 = 0,
+    count: u8 = 0,
+    /// Conservative watermark for samples evicted from the 16-slot ring so
+    /// concurrent writes can never hide an older `[T1, T2)` delivery window (`ZS-490`).
+    evicted_min_source_hlc: hlc.Timestamp = 0,
+    evicted_max_target_ts: hlc.Timestamp = 0,
+
+    pub fn record(self: *PairDeliveryRing, source_hlc: hlc.Timestamp, target_ts: hlc.Timestamp) void {
+        if (self.count == self.samples.len) {
+            const old = self.samples[self.next];
+            if (self.evicted_max_target_ts == 0 or old.source_hlc < self.evicted_min_source_hlc) {
+                self.evicted_min_source_hlc = old.source_hlc;
+            }
+            if (old.target_ts > self.evicted_max_target_ts) {
+                self.evicted_max_target_ts = old.target_ts;
+            }
+        }
+        self.samples[self.next] = .{ .source_hlc = source_hlc, .target_ts = target_ts };
+        self.next = @intCast((@as(usize, self.next) + 1) % self.samples.len);
+        if (self.count < self.samples.len) self.count += 1;
+    }
+
+    pub fn maxTargetTsUpTo(self: *const PairDeliveryRing, read_ts: hlc.Timestamp) hlc.Timestamp {
+        var best: hlc.Timestamp = 0;
+        if (self.evicted_max_target_ts != 0 and self.evicted_min_source_hlc <= read_ts) {
+            best = self.evicted_max_target_ts;
+        }
+        for (self.samples[0..self.count]) |s| {
+            if (s.source_hlc <= read_ts and s.target_ts > best) best = s.target_ts;
+        }
+        return best;
+    }
+};
+
 pub const ResyncKey = struct {
     source_shard_id: u64,
     target_shard_id: u64,
@@ -149,6 +204,18 @@ pub const ReverseCoordinator = struct {
     /// on their target shards. Blocks `shard.ckpt` & WAL compaction past any unacked
     /// `(source_shard, source_index)`.
     unacked_origins: std.AutoHashMapUnmanaged(ReverseOrigin, usize) = .empty,
+    /// Exact `(origin, target_shard_id)` pending batch count so per-query reverse barriers
+    /// wait/fail-closed strictly on participating target shards without blocking behind
+    /// unrelated offline shards (`ZS-490`).
+    origin_targets: std.AutoHashMapUnmanaged(OriginTargetKey, usize) = .empty,
+    /// Exact `source_hlc` (`T1`) recorded for each active unacked origin (`ZS-490`).
+    origin_source_hlc: std.AutoHashMapUnmanaged(ReverseOrigin, hlc.Timestamp) = .empty,
+    /// Exact per-origin maximum target commit HLC (`T2`) observed across committed `BRSHDREV`
+    /// batches for that origin, consumed by `waitOriginDrain` (`ZS-490`).
+    origin_commit_ts: std.AutoHashMapUnmanaged(ReverseOrigin, hlc.Timestamp) = .empty,
+    /// Bounded recent `(source_hlc, target_commit_ts)` delivery ring per `(source_shard, target_shard)`
+    /// so `waitReverseBarrier` advances `read_ts` past any `[T1, T2)` window (`ZS-490`).
+    pair_deliveries: std.AutoHashMapUnmanaged(ResyncKey, PairDeliveryRing) = .empty,
     /// Sticky safety latch set only if OOM prevented tracking an unacked origin (keeps WAL safe).
     fence_sticky_all: bool = false,
     /// Undelivered remote `BRSHDREV` batches deferred for periodic retry by `raftLoop`
@@ -201,6 +268,10 @@ pub const ReverseCoordinator = struct {
         }
         self.inflight_local_revs.deinit(a);
         self.unacked_origins.deinit(a);
+        self.origin_targets.deinit(a);
+        self.origin_source_hlc.deinit(a);
+        self.origin_commit_ts.deinit(a);
+        self.pair_deliveries.deinit(a);
         for (self.retry_remote_revs.items) |rr| {
             rr.payload.release();
             if (rr.target_kind) |tk| a.free(tk);
@@ -277,6 +348,7 @@ fn reRouteRetiredReverseBatch(
         sid: u64,
         buf: *t.Buffer,
         tk: []u8,
+        max_hlc: hlc.Timestamp,
     };
     var prepared: std.ArrayList(PreparedBatch) = .empty;
     var dispatched = false;
@@ -294,13 +366,15 @@ fn reRouteRetiredReverseBatch(
     while (bit.next()) |kv| {
         const edges = kv.value_ptr.items;
         if (edges.len == 0) continue;
+        var batch_max_hlc: hlc.Timestamp = 0;
+        for (edges) |e| batch_max_hlc = @max(batch_max_hlc, e.source_hlc);
         const buf = shard_codec.encodeReverseBatch(node.allocator, kv.key_ptr.*, edges) catch return false;
         ClusterNode.precompressWalTail(node.allocator, buf);
         const tk = node.allocator.dupe(u8, target_kind) catch {
             buf.release();
             return false;
         };
-        prepared.append(node.allocator, .{ .sid = kv.key_ptr.*, .buf = buf, .tk = tk }) catch {
+        prepared.append(node.allocator, .{ .sid = kv.key_ptr.*, .buf = buf, .tk = tk, .max_hlc = batch_max_hlc }) catch {
             buf.release();
             node.allocator.free(tk);
             return false;
@@ -309,8 +383,8 @@ fn reRouteRetiredReverseBatch(
 
     dispatched = true;
     for (prepared.items) |pb| {
-        if (origin) |o| beginOrigin(node, o);
-        for (extra_origins) |eo| beginOrigin(node, eo);
+        if (origin) |o| beginOriginForTarget(node, o, pb.sid, pb.max_hlc);
+        for (extra_origins) |eo| beginOriginForTarget(node, eo, pb.sid, pb.max_hlc);
         const dup_extras: []ReverseOrigin = if (extra_origins.len != 0)
             node.allocator.dupe(ReverseOrigin, extra_origins) catch blk_oom: {
                 markStickyFence(node);
@@ -368,14 +442,14 @@ const ReverseShipJob = struct {
                 rp.fence_index = @min(rp.fence_index, @max(o.index, 1));
                 rp.cutoff_index = @max(rp.cutoff_index, o.index);
             }
-            ackOriginLocked(node, o);
+            ackOriginForTargetLocked(node, self.shard_id, o);
         }
         for (self.extra_origins) |eo| {
             if (node.rev.resync_pending.getPtr(.{ .source_shard_id = eo.shard_id, .target_shard_id = self.shard_id })) |rp| {
                 rp.fence_index = @min(rp.fence_index, @max(eo.index, 1));
                 rp.cutoff_index = @max(rp.cutoff_index, eo.index);
             }
-            ackOriginLocked(node, eo);
+            ackOriginForTargetLocked(node, self.shard_id, eo);
         }
         for (self.cutoff_origins) |co| {
             if (node.rev.resync_pending.getPtr(.{ .source_shard_id = co.shard_id, .target_shard_id = self.shard_id })) |rp| {
@@ -431,9 +505,9 @@ const ReverseShipJob = struct {
                 break :blk_ship ts;
             };
             if (ship_res) |rev_ts| {
-                observeCommitTs(node, rev_ts);
+                observeOriginCommit(node, self.shard_id, self.origin, self.extra_origins, rev_ts);
                 clearRetryShardBackoff(node, self.shard_id);
-                ackOrigins(node, self.origin, self.extra_origins);
+                ackOriginsForTarget(node, self.shard_id, self.origin, self.extra_origins);
                 return;
             } else |err| {
                 const check_topology = (err == error.TopologyFrozen or err == error.UnknownShard or err == error.ShardNotLocal or err == error.ShardUnavailable);
@@ -453,14 +527,14 @@ const ReverseShipJob = struct {
                     if (!topo_chk.exists) {
                         if (reRouteRetiredReverseBatch(node, self.payload.bytes(), self.target_kind, self.origin, self.extra_origins, self.cutoff_origins)) {
                             clearRetryShardBackoff(node, self.shard_id);
-                            ackOrigins(node, self.origin, self.extra_origins);
+                            ackOriginsForTarget(node, self.shard_id, self.origin, self.extra_origins);
                             return;
                         }
                         if (topo_chk.kind_dropped) {
                             // Target collection was dropped: discard dead reverse batch and
                             // release source WAL compaction fences immediately (`ZS-371`).
                             clearRetryShardBackoff(node, self.shard_id);
-                            ackOrigins(node, self.origin, self.extra_origins);
+                            ackOriginsForTarget(node, self.shard_id, self.origin, self.extra_origins);
                             return;
                         }
                     }
@@ -609,10 +683,51 @@ fn beginOriginLocked(self: *ClusterNode, origin: ReverseOrigin) void {
     }
 }
 
+fn recordOriginSourceHlcLocked(self: *ClusterNode, origin: ReverseOrigin, source_hlc: hlc.Timestamp) void {
+    if (source_hlc == 0) return;
+    const gop = self.rev.origin_source_hlc.getOrPut(self.allocator, origin) catch {
+        self.rev.fence_sticky_all = true;
+        return;
+    };
+    if (!gop.found_existing or source_hlc > gop.value_ptr.*) {
+        gop.value_ptr.* = source_hlc;
+    }
+}
+
+fn beginOriginForTargetLocked(self: *ClusterNode, origin: ReverseOrigin, target_shard_id: u64, source_hlc: hlc.Timestamp) void {
+    beginOriginLocked(self, origin);
+    recordOriginSourceHlcLocked(self, origin, source_hlc);
+    if (target_shard_id != 0) {
+        const key = OriginTargetKey{ .origin = origin, .target_shard_id = target_shard_id };
+        const tgop = self.rev.origin_targets.getOrPut(self.allocator, key) catch {
+            self.rev.fence_sticky_all = true;
+            return;
+        };
+        if (tgop.found_existing) {
+            tgop.value_ptr.* += 1;
+        } else {
+            tgop.value_ptr.* = 1;
+        }
+    }
+}
+
 pub fn beginOrigin(self: *ClusterNode, origin: ReverseOrigin) void {
     self.rev.done_lock.lockUncancelable(self.io);
     defer self.rev.done_lock.unlock(self.io);
     beginOriginLocked(self, origin);
+}
+
+pub fn beginOriginWithHlc(self: *ClusterNode, origin: ReverseOrigin, source_hlc: hlc.Timestamp) void {
+    self.rev.done_lock.lockUncancelable(self.io);
+    defer self.rev.done_lock.unlock(self.io);
+    beginOriginLocked(self, origin);
+    recordOriginSourceHlcLocked(self, origin, source_hlc);
+}
+
+pub fn beginOriginForTarget(self: *ClusterNode, origin: ReverseOrigin, target_shard_id: u64, source_hlc: hlc.Timestamp) void {
+    self.rev.done_lock.lockUncancelable(self.io);
+    defer self.rev.done_lock.unlock(self.io);
+    beginOriginForTargetLocked(self, origin, target_shard_id, source_hlc);
 }
 
 fn registerResyncPendingLocked(
@@ -798,9 +913,31 @@ pub fn purgeOriginsUpTo(self: *ClusterNode, shard_id: u64, up_to_index: u64) voi
                 }
             }
             if (n == 0) break;
-            for (batch[0..n]) |k| _ = self.rev.unacked_origins.remove(k);
+            for (batch[0..n]) |k| {
+                _ = self.rev.unacked_origins.remove(k);
+                _ = self.rev.origin_source_hlc.remove(k);
+                _ = self.rev.origin_commit_ts.remove(k);
+            }
             purged_any = true;
             if (n < batch.len) break;
+        }
+    }
+    {
+        var tbatch: [64]OriginTargetKey = undefined;
+        while (true) {
+            var n: usize = 0;
+            var tit = self.rev.origin_targets.keyIterator();
+            while (tit.next()) |tk| {
+                if (tk.origin.shard_id == shard_id and tk.origin.index <= up_to_index) {
+                    tbatch[n] = tk.*;
+                    n += 1;
+                    if (n == tbatch.len) break;
+                }
+            }
+            if (n == 0) break;
+            for (tbatch[0..n]) |tk| _ = self.rev.origin_targets.remove(tk);
+            purged_any = true;
+            if (n < tbatch.len) break;
         }
     }
     {
@@ -840,6 +977,7 @@ const FilterRetryOutcome = enum { unchanged, updated, drop_all };
 
 fn stripBulkStageEdgesLocked(
     self: *ClusterNode,
+    target_sid: u64,
     st: *BulkRemoteStage,
     drop_ctx: anytype,
     comptime dropEdge: fn (@TypeOf(drop_ctx), IncomingReverseEdge) bool,
@@ -865,7 +1003,7 @@ fn stripBulkStageEdgesLocked(
     var write_o: usize = 0;
     for (st.origins.items) |o| {
         if (dropOrigin(drop_ctx, o)) {
-            ackOriginLocked(self, o);
+            ackOriginForTargetLocked(self, target_sid, o);
             changed = true;
         } else {
             st.origins.items[write_o] = o;
@@ -997,9 +1135,9 @@ fn filterRetryEntryLocked(
         new_buf = null;
     }
     if (origs_changed) {
-        if (drop_primary) ackOriginLocked(self, rr.origin);
+        if (drop_primary) ackOriginForTargetLocked(self, rr.shard_id, rr.origin);
         for (rr.extra_origins) |eo| {
-            if (dropOrigin(drop_ctx, eo)) ackOriginLocked(self, eo);
+            if (dropOrigin(drop_ctx, eo)) ackOriginForTargetLocked(self, rr.shard_id, eo);
         }
         if (rr.extra_origins.len != 0) a.free(rr.extra_origins);
         rr.origin = new_origin;
@@ -1054,8 +1192,8 @@ pub fn purgeDroppedKind(self: *ClusterNode, dropped_kind: []const u8, dropped_so
             purged_any = true;
             subRetryBytesLocked(self, rr.shard_id, retryItemBytes(rr.*));
             if (match_target) _ = self.rev.retry_shard_backoff.remove(rr.shard_id);
-            ackOriginLocked(self, rr.origin);
-            for (rr.extra_origins) |eo| ackOriginLocked(self, eo);
+            ackOriginForTargetLocked(self, rr.shard_id, rr.origin);
+            for (rr.extra_origins) |eo| ackOriginForTargetLocked(self, rr.shard_id, eo);
             freeRetryEntry(self, rr.*);
         } else {
             self.rev.retry_remote_revs.items[write_i] = rr.*;
@@ -1104,7 +1242,7 @@ pub fn purgeDroppedKind(self: *ClusterNode, dropped_kind: []const u8, dropped_so
                     batch[n] = kv.key_ptr.*;
                     n += 1;
                     if (n == batch.len) break;
-                } else if (stripBulkStageEdgesLocked(self, st, ctx, DropCtx.edge, DropCtx.origin)) {
+                } else if (stripBulkStageEdgesLocked(self, kv.key_ptr.*, st, ctx, DropCtx.edge, DropCtx.origin)) {
                     purged_any = true;
                     if (st.edges.items.len == 0) {
                         batch[n] = kv.key_ptr.*;
@@ -1118,7 +1256,7 @@ pub fn purgeDroppedKind(self: *ClusterNode, dropped_kind: []const u8, dropped_so
                 if (self.rev.bulk_remote_stage.fetchRemove(sid)) |kv| {
                     purged_any = true;
                     const st = kv.value;
-                    for (st.origins.items) |o| ackOriginLocked(self, o);
+                    for (st.origins.items) |o| ackOriginForTargetLocked(self, sid, o);
                     self.rev.inflight_remote_rev -|= 1;
                     st.deinit(self.allocator);
                     self.allocator.destroy(st);
@@ -1174,8 +1312,8 @@ pub fn purgeDroppedKindsFromMeta(self: *ClusterNode) void {
             purged_any = true;
             subRetryBytesLocked(self, rr.shard_id, retryItemBytes(rr.*));
             if (is_dropped) _ = self.rev.retry_shard_backoff.remove(rr.shard_id);
-            ackOriginLocked(self, rr.origin);
-            for (rr.extra_origins) |eo| ackOriginLocked(self, eo);
+            ackOriginForTargetLocked(self, rr.shard_id, rr.origin);
+            for (rr.extra_origins) |eo| ackOriginForTargetLocked(self, rr.shard_id, eo);
             freeRetryEntry(self, rr.*);
         } else {
             self.rev.retry_remote_revs.items[write_i] = rr.*;
@@ -1230,7 +1368,7 @@ pub fn purgeDroppedKindsFromMeta(self: *ClusterNode) void {
                     batch[n] = kv.key_ptr.*;
                     n += 1;
                     if (n == batch.len) break;
-                } else if (stripBulkStageEdgesLocked(self, st, mctx, MetaCtx.edge, MetaCtx.origin)) {
+                } else if (stripBulkStageEdgesLocked(self, kv.key_ptr.*, st, mctx, MetaCtx.edge, MetaCtx.origin)) {
                     purged_any = true;
                     if (st.edges.items.len == 0) {
                         batch[n] = kv.key_ptr.*;
@@ -1244,7 +1382,7 @@ pub fn purgeDroppedKindsFromMeta(self: *ClusterNode) void {
                 if (self.rev.bulk_remote_stage.fetchRemove(sid)) |kv| {
                     purged_any = true;
                     const st = kv.value;
-                    for (st.origins.items) |o| ackOriginLocked(self, o);
+                    for (st.origins.items) |o| ackOriginForTargetLocked(self, sid, o);
                     self.rev.inflight_remote_rev -|= 1;
                     st.deinit(self.allocator);
                     self.allocator.destroy(st);
@@ -1262,6 +1400,90 @@ fn ackOrigins(self: *ClusterNode, maybe_origin: ?ReverseOrigin, extra_origins: [
     defer self.rev.done_lock.unlock(self.io);
     ackOriginLocked(self, maybe_origin);
     for (extra_origins) |eo| ackOriginLocked(self, eo);
+}
+
+fn ackOriginForTargetLocked(self: *ClusterNode, target_shard_id: u64, maybe_origin: ?ReverseOrigin) void {
+    const origin = maybe_origin orelse return;
+    if (target_shard_id != 0) {
+        const key = OriginTargetKey{ .origin = origin, .target_shard_id = target_shard_id };
+        if (self.rev.origin_targets.getPtr(key)) |cnt| {
+            if (cnt.* <= 1) {
+                _ = self.rev.origin_targets.remove(key);
+            } else {
+                cnt.* -= 1;
+            }
+        }
+    }
+    ackOriginLocked(self, origin);
+}
+
+pub fn ackOriginForTarget(self: *ClusterNode, target_shard_id: u64, maybe_origin: ?ReverseOrigin) void {
+    const origin = maybe_origin orelse return;
+    self.rev.done_lock.lockUncancelable(self.io);
+    defer self.rev.done_lock.unlock(self.io);
+    ackOriginForTargetLocked(self, target_shard_id, origin);
+}
+
+fn ackOriginsForTarget(self: *ClusterNode, target_shard_id: u64, maybe_origin: ?ReverseOrigin, extra_origins: []const ReverseOrigin) void {
+    if (maybe_origin == null and extra_origins.len == 0) return;
+    self.rev.done_lock.lockUncancelable(self.io);
+    defer self.rev.done_lock.unlock(self.io);
+    ackOriginForTargetLocked(self, target_shard_id, maybe_origin);
+    for (extra_origins) |eo| ackOriginForTargetLocked(self, target_shard_id, eo);
+}
+
+fn recordPairDeliveryLocked(self: *ClusterNode, source_shard_id: u64, target_shard_id: u64, source_hlc: hlc.Timestamp, target_ts: hlc.Timestamp) void {
+    if (source_shard_id == 0 or target_shard_id == 0 or target_ts == 0) return;
+    const pk = ResyncKey{ .source_shard_id = source_shard_id, .target_shard_id = target_shard_id };
+    const gop = self.rev.pair_deliveries.getOrPut(self.allocator, pk) catch return;
+    if (!gop.found_existing) gop.value_ptr.* = .{};
+    gop.value_ptr.record(source_hlc, target_ts);
+}
+
+pub fn recordPairDelivery(self: *ClusterNode, source_shard_id: u64, target_shard_id: u64, source_hlc: hlc.Timestamp, target_ts: hlc.Timestamp) void {
+    observeCommitTs(self, target_ts);
+    self.rev.done_lock.lockUncancelable(self.io);
+    defer self.rev.done_lock.unlock(self.io);
+    recordPairDeliveryLocked(self, source_shard_id, target_shard_id, source_hlc, target_ts);
+}
+
+fn recordOneOriginCommitLocked(self: *ClusterNode, target_shard_id: u64, origin: ReverseOrigin, commit_ts: hlc.Timestamp) void {
+    const shlc = self.rev.origin_source_hlc.get(origin) orelse 0;
+    recordPairDeliveryLocked(self, origin.shard_id, target_shard_id, shlc, commit_ts);
+    if (self.rev.origin_commit_ts.count() >= 4096 and !self.rev.origin_commit_ts.contains(origin)) {
+        // Evict stale entries no longer in `unacked_origins` (e.g. completed bulk writes
+        // that never call `waitOriginDrain`), preserving every active foreground origin (`ZS-490`).
+        var evict_batch: [256]ReverseOrigin = undefined;
+        var evict_n: usize = 0;
+        var it = self.rev.origin_commit_ts.keyIterator();
+        while (it.next()) |k| {
+            if (!self.rev.unacked_origins.contains(k.*)) {
+                evict_batch[evict_n] = k.*;
+                evict_n += 1;
+                if (evict_n == evict_batch.len) break;
+            }
+        }
+        for (evict_batch[0..evict_n]) |ek| _ = self.rev.origin_commit_ts.remove(ek);
+    }
+    const gop = self.rev.origin_commit_ts.getOrPut(self.allocator, origin) catch return;
+    if (!gop.found_existing or commit_ts > gop.value_ptr.*) {
+        gop.value_ptr.* = commit_ts;
+    }
+}
+
+pub fn observeOriginCommit(
+    self: *ClusterNode,
+    target_shard_id: u64,
+    maybe_origin: ?ReverseOrigin,
+    extra_origins: []const ReverseOrigin,
+    commit_ts: hlc.Timestamp,
+) void {
+    observeCommitTs(self, commit_ts);
+    if (maybe_origin == null and extra_origins.len == 0) return;
+    self.rev.done_lock.lockUncancelable(self.io);
+    defer self.rev.done_lock.unlock(self.io);
+    if (maybe_origin) |o| recordOneOriginCommitLocked(self, target_shard_id, o, commit_ts);
+    for (extra_origins) |eo| recordOneOriginCommitLocked(self, target_shard_id, eo, commit_ts);
 }
 
 fn markStickyFence(self: *ClusterNode) void {
@@ -1570,7 +1792,7 @@ pub fn takeoverFollowerDeltasLocked(self: *ClusterNode, worker: *ShardWorker) vo
     if (self.rev.reverse_queue.items.len > before_take) {
         for (self.rev.reverse_queue.items[before_take..]) |d| {
             if (d.source_shard_id != 0) {
-                beginOrigin(self, .{ .shard_id = d.source_shard_id, .index = d.source_index });
+                beginOriginWithHlc(self, .{ .shard_id = d.source_shard_id, .index = d.source_index }, d.edge.source_hlc);
             }
         }
     }
@@ -1655,9 +1877,11 @@ pub fn flushQueuedDeltasLocked(self: *ClusterNode, remote_revs: *std.ArrayList(O
             continue;
         }) else null;
         defer if (tk_owned) |tk| self.allocator.free(tk);
-        // Transfer per-delta origin holds into one per-batch hold before dispatching.
+        // Transfer per-delta origin holds into one target-attributed per-batch hold before dispatching.
         if (orig) |o| {
-            beginOrigin(self, o);
+            var batch_max_hlc: hlc.Timestamp = 0;
+            for (edges) |e| batch_max_hlc = @max(batch_max_hlc, e.source_hlc);
+            beginOriginForTarget(self, o, sid, batch_max_hlc);
             for (edges) |_| ackOrigin(self, o);
         }
         const target_gid = raft_host.shardGroup(sid);
@@ -1965,9 +2189,15 @@ pub fn enqueueEmittedDeltas(self: *ClusterNode, deltas: []const shard_worker.Out
             continue;
         }) else null;
 
-        // Account in both `unacked_origins[origin]` and `inflight_remote_rev`
-        // before enqueuing or waking client waiters.
-        if (origin) |o| beginOrigin(self, o);
+        // Account in `unacked_origins[origin]`, `origin_targets[(origin, sid)]`, and
+        // `inflight_remote_rev` before enqueuing or waking client waiters.
+        if (origin) |o| {
+            var batch_max_hlc: hlc.Timestamp = 0;
+            for (edges) |e| {
+                if (e.source_hlc > batch_max_hlc) batch_max_hlc = e.source_hlc;
+            }
+            beginOriginForTarget(self, o, sid, batch_max_hlc);
+        }
         addInflight(self, 1);
         enqueued_any = true;
 
@@ -2113,15 +2343,11 @@ fn stageBulkRemoteEdges(
                 st.bytes = prev_bytes;
                 return false;
             };
-            const ogop = self.rev.unacked_origins.getOrPut(self.allocator, o) catch {
-                self.rev.fence_sticky_all = true;
-                return true;
-            };
-            if (ogop.found_existing) {
-                ogop.value_ptr.* += 1;
-            } else {
-                ogop.value_ptr.* = 1;
+            var batch_max_hlc: hlc.Timestamp = 0;
+            for (edges) |e| {
+                if (e.source_hlc > batch_max_hlc) batch_max_hlc = e.source_hlc;
             }
+            beginOriginForTargetLocked(self, o, sid, batch_max_hlc);
         }
         if (st.edges.items.len >= bulk_stage_flush_edges or st.bytes >= bulk_stage_flush_bytes) {
             if (self.rev.bulk_remote_stage.fetchRemove(sid)) |removed| {
@@ -2248,14 +2474,14 @@ fn absorbEntryIntoResyncLocked(self: *ClusterNode, entry: RetryRemoteRev) void {
             rp.fence_index = @min(rp.fence_index, @max(o.index, 1));
             rp.cutoff_index = @max(rp.cutoff_index, o.index);
         }
-        ackOriginLocked(self, o);
+        ackOriginForTargetLocked(self, entry.shard_id, o);
     }
     for (entry.extra_origins) |eo| {
         if (self.rev.resync_pending.getPtr(.{ .source_shard_id = eo.shard_id, .target_shard_id = entry.shard_id })) |rp| {
             rp.fence_index = @min(rp.fence_index, @max(eo.index, 1));
             rp.cutoff_index = @max(rp.cutoff_index, eo.index);
         }
-        ackOriginLocked(self, eo);
+        ackOriginForTargetLocked(self, entry.shard_id, eo);
     }
     for (entry.cutoff_origins) |co| {
         if (self.rev.resync_pending.getPtr(.{ .source_shard_id = co.shard_id, .target_shard_id = entry.shard_id })) |rp| {
@@ -2440,13 +2666,16 @@ fn compactOrSpillTargetLocked(self: *ClusterNode, target_sid: u64) void {
 
     if (coalesced_ok) {
         // Register compacted earliest origins BEFORE releasing old origin holds (zero fence gap!).
-        for (compacted_origins.items) |co| beginOriginLocked(self, co);
+        for (compacted_origins.items) |co| {
+            const shlc = self.rev.origin_source_hlc.get(co) orelse 0;
+            beginOriginForTargetLocked(self, co, target_sid, shlc);
+        }
         var write_i: usize = 0;
         for (self.rev.retry_remote_revs.items) |rr| {
             if (rr.shard_id == target_sid) {
                 subRetryBytesLocked(self, rr.shard_id, retryItemBytes(rr));
-                ackOriginLocked(self, rr.origin);
-                for (rr.extra_origins) |eo| ackOriginLocked(self, eo);
+                ackOriginForTargetLocked(self, rr.shard_id, rr.origin);
+                for (rr.extra_origins) |eo| ackOriginForTargetLocked(self, rr.shard_id, eo);
                 freeRetryEntry(self, rr);
             } else {
                 self.rev.retry_remote_revs.items[write_i] = rr;
@@ -2518,7 +2747,7 @@ fn compactOrSpillTargetLocked(self: *ClusterNode, target_sid: u64) void {
                         rp.fence_index = @min(rp.fence_index, @max(o.index, 1));
                         rp.cutoff_index = @max(rp.cutoff_index, o.index);
                     }
-                    ackOriginLocked(self, o);
+                    ackOriginForTargetLocked(self, target_sid, o);
                 }
                 self.rev.inflight_remote_rev -|= 1;
                 removed_st.deinit(self.allocator);
@@ -2790,6 +3019,7 @@ const ResyncReverseJob = struct {
                 edges_slice: []const IncomingReverseEdge,
                 out_list: *std.ArrayList(shard_worker.ItemOutcome),
                 tk: []const u8,
+                snap_hlc: hlc.Timestamp,
             ) bool {
                 if (edges_slice.len == 0) return true;
                 const buf = shard_codec.encodeReverseBatch(n.allocator, target_sid, edges_slice) catch {
@@ -2807,7 +3037,7 @@ const ResyncReverseJob = struct {
                     break :blk_s ts;
                 };
                 if (res) |ts| {
-                    observeCommitTs(n, ts);
+                    recordPairDelivery(n, job.key.source_shard_id, target_sid, snap_hlc, ts);
                     return true;
                 } else |err| {
                     if ((err == error.TopologyFrozen or err == error.UnknownShard or err == error.ShardNotLocal or err == error.ShardUnavailable) and
@@ -2888,7 +3118,7 @@ const ResyncReverseJob = struct {
                 }
                 // Flush between entities once the bounded chunk threshold is reached.
                 if (chunk_edges.items.len >= resync_chunk_edges) {
-                    if (!flushChunk(self, node, self.key.target_shard_id, chunk_edges.items, &outcomes, tgt_kind)) return;
+                    if (!flushChunk(self, node, self.key.target_shard_id, chunk_edges.items, &outcomes, tgt_kind, snap.snap_hlc)) return;
                     chunk_edges.clearRetainingCapacity();
                     _ = chunk_arena.reset(.{ .retain_with_limit = 64 * 1024 });
                 }
@@ -2898,7 +3128,7 @@ const ResyncReverseJob = struct {
                 return;
             }
             if (chunk_edges.items.len != 0) {
-                if (!flushChunk(self, node, self.key.target_shard_id, chunk_edges.items, &outcomes, tgt_kind)) return;
+                if (!flushChunk(self, node, self.key.target_shard_id, chunk_edges.items, &outcomes, tgt_kind, snap.snap_hlc)) return;
                 chunk_edges.clearRetainingCapacity();
             }
         }
@@ -2929,7 +3159,7 @@ const ResyncReverseJob = struct {
                 break :blk_p ts;
             };
             if (prg_res) |ts| {
-                observeCommitTs(node, ts);
+                recordPairDelivery(node, self.key.source_shard_id, self.key.target_shard_id, snap.snap_hlc, ts);
             } else |err| {
                 if ((err == error.TopologyFrozen or err == error.UnknownShard or err == error.ShardNotLocal or err == error.ShardUnavailable) and
                     self.handleMissingOrRetiredTarget(node, tgt_kind))
@@ -3181,12 +3411,26 @@ pub fn waitAllJobsIdle(self: *ClusterNode) void {
 
 /// Wait until all foreground cross-shard reverse batches emitted by `origin`
 /// have committed and applied (or moved to background `retry_remote_revs` when a
-/// target peer is offline), without convoy-stalling behind unrelated concurrent writes!
-pub fn waitOriginDrain(self: *ClusterNode, origin: ReverseOrigin) void {
-    waitOriginDrainTimeout(self, origin, 5 * std.time.ns_per_s);
+/// target peer is offline), returning `.synced(exact_max_target_ts)` when every
+/// batch for `origin` durably committed or `.deferred` otherwise (`ZS-490`).
+pub fn waitOriginDrain(self: *ClusterNode, origin: ReverseOrigin) DrainResult {
+    return waitOriginDrainTimeout(self, origin, 5 * std.time.ns_per_s);
 }
 
-pub fn waitOriginDrainTimeout(self: *ClusterNode, origin: ReverseOrigin, timeout_ns: u64) void {
+fn originCoveredByResyncLocked(self: *const ClusterNode, origin: ReverseOrigin) bool {
+    var rit = self.rev.resync_pending.iterator();
+    while (rit.next()) |kv| {
+        if (kv.key_ptr.source_shard_id == origin.shard_id and
+            origin.index >= kv.value_ptr.fence_index and
+            origin.index <= kv.value_ptr.cutoff_index)
+        {
+            return true;
+        }
+    }
+    return false;
+}
+
+pub fn waitOriginDrainTimeout(self: *ClusterNode, origin: ReverseOrigin, timeout_ns: u64) DrainResult {
     flushBulkRemoteStage(self);
     self.queue_lock.lockUncancelable(self.io);
     if (self.pending_local_revs.items.len != 0) {
@@ -3197,9 +3441,13 @@ pub fn waitOriginDrainTimeout(self: *ClusterNode, origin: ReverseOrigin, timeout
     const deadline = std.Io.Clock.awake.now(self.io).nanoseconds + @as(i96, @intCast(timeout_ns));
     self.rev.done_lock.lockUncancelable(self.io);
     defer self.rev.done_lock.unlock(self.io);
-    while (!self.stopping.load(.acquire) and self.rev.inflight_remote_rev != 0) {
+    while (!self.stopping.load(.acquire)) {
         if (!self.rev.fence_sticky_all) {
-            const unacked_cnt = self.rev.unacked_origins.get(origin) orelse break;
+            const unacked_cnt = self.rev.unacked_origins.get(origin) orelse {
+                if (originCoveredByResyncLocked(self, origin)) return .deferred;
+                const exact_ts = if (self.rev.origin_commit_ts.fetchRemove(origin)) |kv| kv.value else 0;
+                return .{ .synced = exact_ts };
+            };
             var deferred_cnt: usize = 0;
             for (self.rev.retry_remote_revs.items) |rr| {
                 if (rr.origin != null and std.meta.eql(rr.origin.?, origin)) deferred_cnt += 1;
@@ -3207,14 +3455,122 @@ pub fn waitOriginDrainTimeout(self: *ClusterNode, origin: ReverseOrigin, timeout
                     if (std.meta.eql(eo, origin)) deferred_cnt += 1;
                 }
             }
-            if (unacked_cnt <= deferred_cnt) break;
+            if (unacked_cnt <= deferred_cnt) return .deferred;
         }
         const now = std.Io.Clock.awake.now(self.io).nanoseconds;
-        if (now >= deadline) break;
+        if (now >= deadline) return .deferred;
         const rem: u64 = @intCast(deadline - now);
         self.rev.done_cond.waitTimeout(self.io, &self.rev.done_lock, .{
             .duration = .{ .raw = .fromNanoseconds(@intCast(rem)), .clock = .awake },
-        }) catch break;
+        }) catch return .deferred;
+    }
+    return .deferred;
+}
+
+fn shardInList(list: []const u64, sid: u64) bool {
+    for (list) |x| if (x == sid) return true;
+    return false;
+}
+
+fn retryHasOriginForTargetsLocked(self: *const ClusterNode, origin: ReverseOrigin, target_shard_ids: []const u64) bool {
+    for (self.rev.retry_remote_revs.items) |rr| {
+        if (!shardInList(target_shard_ids, rr.shard_id)) continue;
+        if (rr.origin != null and std.meta.eql(rr.origin.?, origin)) return true;
+        for (rr.extra_origins) |eo| {
+            if (std.meta.eql(eo, origin)) return true;
+        }
+    }
+    return false;
+}
+
+/// Snapshot-consistent cross-shard reverse barrier (`ZS-490`):
+/// Ensures every cross-shard `BRSHDREV` delta emitted by `source_shard_id` with
+/// `source_hlc <= read_ts` targeting any shard in `target_shard_ids` has durably
+/// committed on its target shard, returning `max(read_ts, max_target_commit_ts)`
+/// so callers close any `[T1, T2)` forward/reverse snapshot gap.
+/// Fails closed immediately with `error.ReadUnavailable` if any participating target
+/// shard is deferred in `retry_remote_revs` or `resync_pending` (never silently
+/// returning missing edges across Node 1/2/3).
+pub fn waitReverseBarrier(
+    self: *ClusterNode,
+    source_shard_id: u64,
+    target_shard_ids: []const u64,
+    read_ts: hlc.Timestamp,
+    timeout_ns: u64,
+) !hlc.Timestamp {
+    if (target_shard_ids.len == 0) return read_ts;
+    flushBulkRemoteStage(self);
+    self.queue_lock.lockUncancelable(self.io);
+    if (self.pending_local_revs.items.len != 0) {
+        self.rev_flush_requested = true;
+        self.queue_cond.broadcast(self.io);
+    }
+    self.queue_lock.unlock(self.io);
+
+    const deadline = std.Io.Clock.awake.now(self.io).nanoseconds + @as(i96, @intCast(timeout_ns));
+    self.rev.done_lock.lockUncancelable(self.io);
+    defer self.rev.done_lock.unlock(self.io);
+
+    while (true) {
+        if (self.stopping.load(.acquire)) return error.NodeStopped;
+        for (target_shard_ids) |tgt| {
+            if (tgt == source_shard_id) continue;
+            if (self.rev.resync_pending.contains(.{ .source_shard_id = source_shard_id, .target_shard_id = tgt })) {
+                return error.ReadUnavailable;
+            }
+        }
+        var must_wait = self.rev.fence_sticky_all;
+        if (!must_wait) {
+            var uit = self.rev.unacked_origins.iterator();
+            while (uit.next()) |kv| {
+                const orig = kv.key_ptr.*;
+                if (orig.shard_id != source_shard_id) continue;
+                const shlc = self.rev.origin_source_hlc.get(orig) orelse 0;
+                if (shlc != 0 and shlc > read_ts) continue;
+
+                var matched_tgt_cnt: usize = 0;
+                var all_tgt_cnt: usize = 0;
+                var tit = self.rev.origin_targets.iterator();
+                while (tit.next()) |tkv| {
+                    if (!std.meta.eql(tkv.key_ptr.origin, orig)) continue;
+                    all_tgt_cnt += tkv.value_ptr.*;
+                    if (shardInList(target_shard_ids, tkv.key_ptr.target_shard_id)) {
+                        matched_tgt_cnt += tkv.value_ptr.*;
+                    }
+                }
+                if (matched_tgt_cnt > 0) {
+                    if (retryHasOriginForTargetsLocked(self, orig, target_shard_ids)) {
+                        return error.ReadUnavailable;
+                    }
+                    must_wait = true;
+                    break;
+                }
+                if (kv.value_ptr.* > all_tgt_cnt) {
+                    if (retryHasOriginForTargetsLocked(self, orig, target_shard_ids)) {
+                        return error.ReadUnavailable;
+                    }
+                    must_wait = true;
+                    break;
+                }
+            }
+        }
+        if (!must_wait) {
+            var synced_ts: hlc.Timestamp = read_ts;
+            for (target_shard_ids) |tgt| {
+                if (tgt == source_shard_id) continue;
+                if (self.rev.pair_deliveries.getPtr(.{ .source_shard_id = source_shard_id, .target_shard_id = tgt })) |ring| {
+                    const tts = ring.maxTargetTsUpTo(read_ts);
+                    if (tts > synced_ts) synced_ts = tts;
+                }
+            }
+            return synced_ts;
+        }
+        const now = std.Io.Clock.awake.now(self.io).nanoseconds;
+        if (now >= deadline) return error.ReadUnavailable;
+        const rem: u64 = @intCast(deadline - now);
+        self.rev.done_cond.waitTimeout(self.io, &self.rev.done_lock, .{
+            .duration = .{ .raw = .fromNanoseconds(@intCast(rem)), .clock = .awake },
+        }) catch return error.ReadUnavailable;
     }
 }
 
@@ -3275,6 +3631,22 @@ fn ackOriginLocked(self: *ClusterNode, maybe_origin: ?ReverseOrigin) void {
     if (self.rev.unacked_origins.getPtr(origin)) |cnt| {
         if (cnt.* <= 1) {
             _ = self.rev.unacked_origins.remove(origin);
+            _ = self.rev.origin_source_hlc.remove(origin);
+            var tbatch: [16]OriginTargetKey = undefined;
+            while (true) {
+                var n: usize = 0;
+                var tit = self.rev.origin_targets.keyIterator();
+                while (tit.next()) |tk| {
+                    if (std.meta.eql(tk.origin, origin)) {
+                        tbatch[n] = tk.*;
+                        n += 1;
+                        if (n == tbatch.len) break;
+                    }
+                }
+                if (n == 0) break;
+                for (tbatch[0..n]) |tk| _ = self.rev.origin_targets.remove(tk);
+                if (n < tbatch.len) break;
+            }
             self.rev.done_cond.broadcast(self.io);
         } else {
             cnt.* -= 1;
@@ -3334,13 +3706,14 @@ pub fn drainAndPurgeForRestoreTargets(
         }
     }
 
-    var origins_to_ack: std.ArrayList(ReverseOrigin) = .empty;
+    const AckItem = struct { target_sid: u64, origin: ReverseOrigin };
+    var origins_to_ack: std.ArrayList(AckItem) = .empty;
     defer origins_to_ack.deinit(self.allocator);
 
     // 1. Purge `pending_local_revs` under `queue_lock` alone using zero-alloc stack batches
     //    so `done_lock` (Rank 6) is NEVER acquired while holding `queue_lock` (Rank 6).
     while (true) {
-        var ack_batch: [64]ReverseOrigin = undefined;
+        var ack_batch: [64]AckItem = undefined;
         var ack_n: usize = 0;
         var dropped_inflight: usize = 0;
         var hit_batch_cap = false;
@@ -3356,7 +3729,7 @@ pub fn drainAndPurgeForRestoreTargets(
                 payloadHasRestoredSourceKind(self.allocator, lr.payload.bytes(), restored_kinds));
             if (match) {
                 if (lr.origin) |o| {
-                    ack_batch[ack_n] = o;
+                    ack_batch[ack_n] = .{ .target_sid = tgt_sid, .origin = o };
                     ack_n += 1;
                     if (ack_n == ack_batch.len) hit_batch_cap = true;
                 }
@@ -3371,7 +3744,7 @@ pub fn drainAndPurgeForRestoreTargets(
         self.queue_lock.unlock(self.io);
 
         subInflight(self, dropped_inflight);
-        for (ack_batch[0..ack_n]) |o| ackOrigin(self, o);
+        for (ack_batch[0..ack_n]) |it_ack| ackOriginForTarget(self, it_ack.target_sid, it_ack.origin);
         if (!hit_batch_cap) break;
     }
 
@@ -3389,7 +3762,7 @@ pub fn drainAndPurgeForRestoreTargets(
                     hasKindName(restored_kinds, d.edge.source_kind);
                 if (match) {
                     if (d.source_shard_id != 0) {
-                        origins_to_ack.append(self.allocator, .{ .shard_id = d.source_shard_id, .index = d.source_index }) catch {
+                        origins_to_ack.append(self.allocator, .{ .target_sid = 0, .origin = .{ .shard_id = d.source_shard_id, .index = d.source_index } }) catch {
                             ackOrigin(self, .{ .shard_id = d.source_shard_id, .index = d.source_index });
                         };
                     }
@@ -3422,8 +3795,9 @@ pub fn drainAndPurgeForRestoreTargets(
                 if (n == 0) break;
                 for (batch[0..n]) |wk| {
                     if (self.rev.inflight_local_revs.fetchRemove(wk)) |kv| {
+                        const tgt_sid = raft_host.groupScope(wk.group);
                         if (kv.value.origin) |o| {
-                            origins_to_ack.append(self.allocator, o) catch ackOrigin(self, o);
+                            origins_to_ack.append(self.allocator, .{ .target_sid = tgt_sid, .origin = o }) catch ackOriginForTarget(self, tgt_sid, o);
                         }
                         kv.value.payload.release();
                         if (kv.value.target_kind) |tk| self.allocator.free(tk);
@@ -3444,7 +3818,9 @@ pub fn drainAndPurgeForRestoreTargets(
         self.raft_lock.unlock(self.io);
 
         subInflight(self, dropped_inflight);
-        for (origins_to_ack.items) |o| ackOrigin(self, o);
+        for (origins_to_ack.items) |it_ack| {
+            if (it_ack.target_sid != 0) ackOriginForTarget(self, it_ack.target_sid, it_ack.origin) else ackOrigin(self, it_ack.origin);
+        }
         origins_to_ack.clearRetainingCapacity();
     }
 
@@ -3486,8 +3862,8 @@ pub fn drainAndPurgeForRestoreTargets(
                 filterRetryEntryLocked(self, rr, rctx, RestoreCtx.edge, RestoreCtx.origin) == .drop_all;
             if (drop_whole) {
                 subRetryBytesLocked(self, rr.shard_id, retryItemBytes(rr.*));
-                ackOriginLocked(self, rr.origin);
-                for (rr.extra_origins) |eo| ackOriginLocked(self, eo);
+                ackOriginForTargetLocked(self, rr.shard_id, rr.origin);
+                for (rr.extra_origins) |eo| ackOriginForTargetLocked(self, rr.shard_id, eo);
                 freeRetryEntry(self, rr.*);
             } else {
                 self.rev.retry_remote_revs.items[write_r] = rr.*;
@@ -3513,7 +3889,7 @@ pub fn drainAndPurgeForRestoreTargets(
                 if (drop_whole) {
                     stage_drop.appendAssumeCapacity(sid);
                 } else {
-                    _ = stripBulkStageEdgesLocked(self, st, rctx, RestoreCtx.edge, RestoreCtx.origin);
+                    _ = stripBulkStageEdgesLocked(self, sid, st, rctx, RestoreCtx.edge, RestoreCtx.origin);
                     if (st.edges.items.len == 0) {
                         stage_drop.appendAssumeCapacity(sid);
                     }
@@ -3522,7 +3898,7 @@ pub fn drainAndPurgeForRestoreTargets(
             for (stage_drop.items) |sid| {
                 if (self.rev.bulk_remote_stage.fetchRemove(sid)) |kv| {
                     const st = kv.value;
-                    for (st.origins.items) |o| ackOriginLocked(self, o);
+                    for (st.origins.items) |o| ackOriginForTargetLocked(self, sid, o);
                     self.rev.inflight_remote_rev -|= 1;
                     st.deinit(self.allocator);
                     self.allocator.destroy(st);
@@ -3532,6 +3908,10 @@ pub fn drainAndPurgeForRestoreTargets(
 
         if (full_restore) {
             self.rev.unacked_origins.clearRetainingCapacity();
+            self.rev.origin_targets.clearRetainingCapacity();
+            self.rev.origin_source_hlc.clearRetainingCapacity();
+            self.rev.origin_commit_ts.clearRetainingCapacity();
+            self.rev.pair_deliveries.clearRetainingCapacity();
             self.rev.retry_shard_backoff.clearRetainingCapacity();
             self.rev.retry_bytes_by_target.clearRetainingCapacity();
             self.rev.retry_probe_bytes.clearRetainingCapacity();
@@ -3557,7 +3937,62 @@ pub fn drainAndPurgeForRestoreTargets(
                         }
                     }
                     if (n == 0) break;
-                    for (batch[0..n]) |oo| _ = self.rev.unacked_origins.remove(oo);
+                    for (batch[0..n]) |oo| {
+                        _ = self.rev.unacked_origins.remove(oo);
+                        _ = self.rev.origin_source_hlc.remove(oo);
+                        _ = self.rev.origin_commit_ts.remove(oo);
+                    }
+                    if (n < batch.len) break;
+                }
+            }
+            {
+                var batch: [64]OriginTargetKey = undefined;
+                while (true) {
+                    var n: usize = 0;
+                    var tit = self.rev.origin_targets.keyIterator();
+                    while (tit.next()) |k| {
+                        if (hasShardId(old_target_shards, k.origin.shard_id) or hasShardId(old_target_shards, k.target_shard_id)) {
+                            batch[n] = k.*;
+                            n += 1;
+                            if (n == batch.len) break;
+                        }
+                    }
+                    if (n == 0) break;
+                    for (batch[0..n]) |tk| _ = self.rev.origin_targets.remove(tk);
+                    if (n < batch.len) break;
+                }
+            }
+            {
+                var batch: [64]ReverseOrigin = undefined;
+                while (true) {
+                    var n: usize = 0;
+                    var cit = self.rev.origin_commit_ts.keyIterator();
+                    while (cit.next()) |k| {
+                        if (hasShardId(old_target_shards, k.shard_id)) {
+                            batch[n] = k.*;
+                            n += 1;
+                            if (n == batch.len) break;
+                        }
+                    }
+                    if (n == 0) break;
+                    for (batch[0..n]) |ck| _ = self.rev.origin_commit_ts.remove(ck);
+                    if (n < batch.len) break;
+                }
+            }
+            {
+                var batch: [64]ResyncKey = undefined;
+                while (true) {
+                    var n: usize = 0;
+                    var pdit = self.rev.pair_deliveries.keyIterator();
+                    while (pdit.next()) |k| {
+                        if (hasShardId(old_target_shards, k.source_shard_id) or hasShardId(old_target_shards, k.target_shard_id)) {
+                            batch[n] = k.*;
+                            n += 1;
+                            if (n == batch.len) break;
+                        }
+                    }
+                    if (n == 0) break;
+                    for (batch[0..n]) |pk| _ = self.rev.pair_deliveries.remove(pk);
                     if (n < batch.len) break;
                 }
             }
@@ -3764,11 +4199,79 @@ test "ZS-399 filterRetryEntryLocked and stripBulkStageEdgesLocked strip dropped 
     try st.edges.append(a, edge_keep);
     try st.origins.append(a, orig_a);
     try st.origins.append(a, orig_c);
-    try std.testing.expect(stripBulkStageEdgesLocked(&node, &st, {}, DropA.edge, DropA.origin));
+    try std.testing.expect(stripBulkStageEdgesLocked(&node, 201, &st, {}, DropA.edge, DropA.origin));
     try std.testing.expectEqual(@as(usize, 1), st.edges.items.len);
     try std.testing.expectEqualStrings("surviving_c", st.edges.items[0].source_kind);
     try std.testing.expectEqual(@as(usize, 1), st.origins.items.len);
     try std.testing.expectEqual(orig_c, st.origins.items[0]);
     try std.testing.expect(!node.rev.unacked_origins.contains(orig_a));
     try std.testing.expect(st.bytes > 0);
+}
+
+test "ZS-490 waitOriginDrain returns exact per-origin ts vs deferred, and waitReverseBarrier fails closed per-target" {
+    const a = std.testing.allocator;
+    const io = std.testing.io;
+    var node: ClusterNode = undefined;
+    node.allocator = a;
+    node.io = io;
+    node.stopping = std.atomic.Value(bool).init(false);
+    node.queue_lock = .init;
+    node.queue_cond = .init;
+    node.pending_local_revs = .empty;
+    node.rev_flush_requested = false;
+    node.rev = .{};
+    defer node.rev.deinit(a);
+
+    const orig1 = ReverseOrigin{ .shard_id = 10, .index = 1 };
+    const orig2 = ReverseOrigin{ .shard_id = 10, .index = 2 };
+
+    // 1. Healthy synced delivery: `waitOriginDrain` returns exact per-origin `T2`, and
+    //    `waitReverseBarrier` advances `read_ts` inside `[T1, T2)` up to `T2`!
+    beginOriginForTarget(&node, orig1, 20, 100);
+    observeOriginCommit(&node, 20, orig1, &.{}, 150);
+    ackOriginForTarget(&node, 20, orig1);
+    const dr1 = waitOriginDrainTimeout(&node, orig1, 50 * std.time.ns_per_ms);
+    try std.testing.expectEqual(DrainResult{ .synced = 150 }, dr1);
+    const synced_in_gap = try waitReverseBarrier(&node, 10, &.{ 10, 20 }, 120, 50 * std.time.ns_per_ms);
+    try std.testing.expectEqual(@as(hlc.Timestamp, 150), synced_in_gap);
+
+    // 2. Deferred batch targeting offline shard 30:
+    //    - `waitOriginDrain(orig2)` returns `.deferred`
+    //    - `waitReverseBarrier` targeting shard 30 fails closed with `error.ReadUnavailable`
+    //    - `waitReverseBarrier` targeting UNRELATED healthy shard 20 succeeds without blocking!
+    beginOriginForTarget(&node, orig2, 30, 200);
+    const dummy_edge = IncomingReverseEdge{
+        .field = "author",
+        .target_key = "u1",
+        .source_kind = "art",
+        .source_key = "a2",
+        .source_incarnation = @splat(0x11),
+        .source_revision = @splat(0x22),
+        .source_hlc = 200,
+        .source_index = 2,
+    };
+    const buf = try shard_codec.encodeReverseBatch(a, 30, &.{dummy_edge});
+    try node.rev.retry_remote_revs.append(a, .{
+        .shard_id = 30,
+        .payload = buf,
+        .origin = orig2,
+        .next_retry_ns = 0,
+    });
+    try std.testing.expectEqual(DrainResult.deferred, waitOriginDrainTimeout(&node, orig2, 20 * std.time.ns_per_ms));
+    try std.testing.expectError(error.ReadUnavailable, waitReverseBarrier(&node, 10, &.{ 10, 30 }, 200, 20 * std.time.ns_per_ms));
+    // Unrelated healthy target shard 20 is unaffected!
+    const ok_unrelated = try waitReverseBarrier(&node, 10, &.{ 10, 20 }, 200, 20 * std.time.ns_per_ms);
+    try std.testing.expectEqual(@as(hlc.Timestamp, 200), ok_unrelated);
+    // Earlier snapshot `read_ts = 180 < 200` is also unaffected by newer deferred write at `T=200`!
+    const ok_older = try waitReverseBarrier(&node, 10, &.{ 10, 30 }, 180, 20 * std.time.ns_per_ms);
+    try std.testing.expectEqual(@as(hlc.Timestamp, 180), ok_older);
+
+    // 3. PairDeliveryRing eviction watermark: 20 newer deliveries evicting `(100, 150)`
+    //    MUST NOT reopen the `[100, 150)` window for `read_ts = 120`!
+    for (0..20) |k| {
+        const shlc: hlc.Timestamp = 500 + @as(hlc.Timestamp, @intCast(k)) * 10;
+        recordPairDelivery(&node, 10, 20, shlc, shlc + 30);
+    }
+    const synced_after_evict = try waitReverseBarrier(&node, 10, &.{ 10, 20 }, 120, 20 * std.time.ns_per_ms);
+    try std.testing.expect(synced_after_evict >= 150);
 }

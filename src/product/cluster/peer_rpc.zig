@@ -174,6 +174,7 @@ const RpcStatus = enum(u8) {
     offsets_not_indexed = 34,
     field_not_stored = 35,
     reverse_backpressure = 36,
+    read_unavailable = 37,
 
     fn fromError(err: anyerror) RpcStatus {
         return switch (err) {
@@ -182,6 +183,7 @@ const RpcStatus = enum(u8) {
             error.ShardNotLocal => .shard_not_local,
             error.DiskFloodStage => .disk_flood_stage,
             error.ReverseBackpressure => .reverse_backpressure,
+            error.ReadUnavailable => .read_unavailable,
             error.NoSpaceLeft, error.JournalSpaceExhausted => .no_space_left,
             error.ShardFenced => .shard_fenced,
             error.OffsetsNotIndexed => .offsets_not_indexed,
@@ -225,6 +227,7 @@ const RpcStatus = enum(u8) {
             .shard_not_local => error.ShardNotLocal,
             .disk_flood_stage => error.DiskFloodStage,
             .reverse_backpressure => error.ReverseBackpressure,
+            .read_unavailable => error.ReadUnavailable,
             .no_space_left => error.NoSpaceLeft,
             .shard_fenced => error.ShardFenced,
             .offsets_not_indexed => error.OffsetsNotIndexed,
@@ -819,8 +822,12 @@ pub const PeerRpc = struct {
             }
             rctx.fd_lock.unlock(self.io);
         }
+        // Join ALL reader threads BEFORE destroying any `rctx`, because exiting
+        // readers inspect sibling entries in `self.readers.items` under `self.lock`.
         for (self.readers.items) |rctx| {
             if (rctx.thread) |th| th.join();
+        }
+        for (self.readers.items) |rctx| {
             self.allocator.destroy(rctx);
         }
         self.readers.deinit(self.allocator);

@@ -2651,12 +2651,20 @@ pub const ClusterNode = struct {
             const is_bulk = shard_state.batchIsBulkIngest(batch_bytes);
             if (!is_bulk) {
                 if (commit_idx != 0) {
-                    reverse_coordinator.waitOriginDrain(self, .{ .shard_id = shard_id, .index = commit_idx });
+                    switch (reverse_coordinator.waitOriginDrain(self, .{ .shard_id = shard_id, .index = commit_idx })) {
+                        .synced => |rev_ts| if (rev_ts > commit_ts) {
+                            commit_ts = rev_ts;
+                        },
+                        .deferred => std.log.warn(
+                            "ClusterNode cross-shard reverse drain deferred shard={d} index={d}; fresh/at_least relational reads will fail closed until target recovers",
+                            .{ shard_id, commit_idx },
+                        ),
+                    }
                 } else {
                     reverse_coordinator.waitRemoteDrain(self);
+                    const rev_ts = self.rev.last_commit_ts.load(.acquire);
+                    if (rev_ts > commit_ts) commit_ts = rev_ts;
                 }
-                const rev_ts = self.rev.last_commit_ts.load(.acquire);
-                if (rev_ts > commit_ts) commit_ts = rev_ts;
             }
         }
 
