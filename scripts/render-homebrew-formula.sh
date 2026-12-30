@@ -4,7 +4,7 @@
 #
 # Usage:
 #   ./scripts/render-homebrew-formula.sh \
-#     --version 0.2.4 \
+#     --version 0.2.5 \
 #     --darwin-arm64-sha256 <hex> \
 #     --linux-x86_64-sha256 <hex> \
 #     --linux-arm64-sha256 <hex> \

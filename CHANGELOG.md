@@ -2,6 +2,11 @@
 
 All notable changes to Burnish are documented in this file.
 
+## [0.2.5] - 2026-12-30
+
+### Fixed
+- **macOS release archive & wheel OpenSSL 3 linkage**: Run `Configure OpenSSL 3 (macOS)` after `actions/setup-python@v5` in `.github/workflows/release.yml` (which previously overwrote `PKG_CONFIG_PATH` and caused `macos-15` release builds to link Homebrew `openssl@4` instead of `openssl@3`), assert `libssl.3.dylib`/`libcrypto.3.dylib` linkage via `otool -L`, and run a live `burnish up` + `Client.from_client_json` TLS handshake smoke test against the repaired wheel on all three release platforms.
+
 ## [0.2.4] - 2026-12-30
 
 ### Fixed

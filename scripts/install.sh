@@ -9,8 +9,8 @@
 #
 # Usage:
 #   curl -fsSL https://raw.githubusercontent.com/tiger3p/burnish/main/scripts/install.sh | sh
-#   curl -fsSL https://raw.githubusercontent.com/tiger3p/burnish/main/scripts/install.sh | sh -s -- --version 0.2.4
-#   ./scripts/install.sh --from-archive dist/burnish-0.2.4-darwin-arm64.tar.gz --prefix ~/.local
+#   curl -fsSL https://raw.githubusercontent.com/tiger3p/burnish/main/scripts/install.sh | sh -s -- --version 0.2.5
+#   ./scripts/install.sh --from-archive dist/burnish-0.2.5-darwin-arm64.tar.gz --prefix ~/.local
 #
 # Options:
 #   --prefix <dir>          Install prefix (default: $HOME/.local)
@@ -280,3 +280,7 @@ Installed Burnish ($TARGET) into $PREFIX:
 Ensure '$PREFIX/bin' is on your PATH, then start a local node + REST API + Admin Console:
   burnish up
 EOF
+if [ "$TARGET" = "darwin-arm64" ] && [ ! -f "/opt/homebrew/opt/openssl@3/lib/libssl.3.dylib" ]; then
+  echo ""
+  echo "Note: macOS prebuilt binaries require OpenSSL 3 (brew install openssl@3)."
+fi

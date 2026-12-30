@@ -185,19 +185,6 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends pkg-config libssl-dev patchelf
 
-      - name: Configure OpenSSL 3 (macOS)
-        if: matrix.os == 'macos'
-        run: |
-          export HOMEBREW_NO_AUTO_UPDATE=1
-          export HOMEBREW_NO_INSTALL_CLEANUP=1
-          command -v pkg-config >/dev/null 2>&1 || brew install pkg-config
-          OPENSSL_PREFIX="$(brew --prefix openssl@3 2>/dev/null || true)"
-          if [ -z "${OPENSSL_PREFIX}" ] || [ ! -d "${OPENSSL_PREFIX}" ]; then
-            brew install openssl@3
-            OPENSSL_PREFIX="$(brew --prefix openssl@3)"
-          fi
-          echo "PKG_CONFIG_PATH=${OPENSSL_PREFIX}/lib/pkgconfig:${PKG_CONFIG_PATH:-}" >> "$GITHUB_ENV"
-
       - name: Setup Zig 0.17.1
         uses: mlugg/setup-zig@v2
         with:
@@ -215,6 +202,26 @@ jobs:
         with:
           python-version: "3.12"
 
+      - name: Configure OpenSSL 3 (macOS — must run after setup-python which overwrites PKG_CONFIG_PATH)
+        if: matrix.os == 'macos'
+        run: |
+          export HOMEBREW_NO_AUTO_UPDATE=1
+          export HOMEBREW_NO_INSTALL_CLEANUP=1
+          command -v pkg-config >/dev/null 2>&1 || brew install pkg-config
+          OPENSSL_PREFIX="$(brew --prefix openssl@3 2>/dev/null || true)"
+          if [ -z "${OPENSSL_PREFIX}" ] || [ ! -d "${OPENSSL_PREFIX}" ]; then
+            brew install openssl@3
+            OPENSSL_PREFIX="$(brew --prefix openssl@3)"
+          fi
+          export PKG_CONFIG_PATH="${OPENSSL_PREFIX}/lib/pkgconfig:${PKG_CONFIG_PATH:-}"
+          OSSL_VER="$(pkg-config --modversion openssl)"
+          echo "Configured OpenSSL: ${OSSL_VER} (${OPENSSL_PREFIX})"
+          case "${OSSL_VER}" in
+            3.*) ;;
+            *) echo "Expected OpenSSL 3.x, got ${OSSL_VER}" >&2; exit 1 ;;
+          esac
+          echo "PKG_CONFIG_PATH=${PKG_CONFIG_PATH}" >> "$GITHUB_ENV"
+
       - name: Package release archive & smoke-test installer
         run: |
           if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
@@ -224,14 +231,21 @@ jobs:
           fi
           ./scripts/package-release.sh --version "${VER}" --target "${{ matrix.target }}" --out-dir dist/archives
           ./scripts/install.sh --from-archive "dist/archives/burnish-${VER}-${{ matrix.target }}.tar.gz" --prefix /tmp/burnish-smoke
+          if [ "${{ matrix.os }}" = "macos" ]; then
+            otool -L /tmp/burnish-smoke/bin/burnish | grep -q "libssl\.3\.dylib"
+            otool -L /tmp/burnish-smoke/bin/burnish | grep -q "libcrypto\.3\.dylib"
+            otool -L zig-out/lib/libburnish_client.dylib | grep -q "libssl\.3\.dylib"
+            otool -L zig-out/lib/libburnish_client.dylib | grep -q "libcrypto\.3\.dylib"
+          fi
           /tmp/burnish-smoke/bin/burnish build-info
-          /tmp/burnish-smoke/bin/burnish up /tmp/burnish-smoke-db --prepare-only
+          /tmp/burnish-smoke/bin/burnish up /tmp/burnish-smoke-db --http-port 28080 --native-port 29000 --peer-port 29101 --metrics-port 29100 --prepare-only
           test -f /tmp/burnish-smoke/share/burnish/console/index.html
           test -f /tmp/burnish-smoke-db/burnish.yaml
           test -f /tmp/burnish-smoke-db/client.json
 
-      - name: Build, repair, and smoke-test bundled Python wheel
+      - name: Build, repair, and live TLS smoke-test bundled Python wheel
         run: |
+          set -euo pipefail
           python3 -m pip install --upgrade pip wheel setuptools
           if [ "${{ matrix.os }}" = "macos" ]; then
             python3 -m pip install delocate
@@ -244,13 +258,27 @@ jobs:
             --repair ${{ matrix.sdist_flag }}
           python3 -m venv /tmp/burnish-wheel-venv
           /tmp/burnish-wheel-venv/bin/python3 -m pip install dist/wheels/burnish_client-*.whl
+          BURNISH_ADMIN_PASSWORD='CiSmokePassword!2026' /tmp/burnish-smoke/bin/burnish up /tmp/burnish-smoke-db >/tmp/burnish-smoke.log 2>&1 &
+          BPID="$!"
+          trap 'kill "$BPID" 2>/dev/null || true; wait "$BPID" 2>/dev/null || true' EXIT
+          for _ in $(seq 1 80); do
+            if curl -fsS http://127.0.0.1:28080/readyz >/dev/null 2>&1; then
+              break
+            fi
+            sleep 0.25
+          done
+          curl -fsS http://127.0.0.1:28080/readyz >/dev/null
           (cd /tmp && /tmp/burnish-wheel-venv/bin/python3 -c '
           import burnish_client
+          from burnish_client import Client
           lp = burnish_client._default_library_path()
           assert "_lib/libburnish_client" in lp, lp
           lib = burnish_client.load_library()
           assert lib.burnish_client_abi_version() == 1
-          print("Verified repaired wheel:", lp)
+          with Client.from_client_json("/tmp/burnish-smoke-db") as client:
+              dom = client.domain_hex()
+              assert len(dom) == 32, dom
+              print("Verified repaired wheel + live OpenSSL 3 TLS handshake:", lp, "domain=", dom)
           ')
 
       - name: Upload release archive
