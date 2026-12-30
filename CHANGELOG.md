@@ -2,6 +2,16 @@
 
 All notable changes to Burnish are documented in this file.
 
+## [0.2.2] - 2026-12-30
+
+### Added
+- **Zero-config native launcher (`burnish up [dir]`, `ZS-496`)**: Bootstraps a self-contained directory (`data/`, in-process OpenSSL 3 ECDSA P-256 CA + localhost node TLS certs, private `0o600` `tls/client.token`, `burnish.yaml`, and ready-to-use `client.json`), auto-discovers bundled Admin Console static assets (`share/burnish/console`) and external tokenizer plugins (`lib/burnish/plugins/libburnish_*`), and delegates directly to `burnish serve`.
+- **One-command prebuilt installation (`brew`, `install.sh`, and GitHub Release tarballs, `ZS-497`)**: Release tags now publish prebuilt `darwin-arm64`, `linux-x86_64`, and `linux-arm64` archives (including `burnish`, `burnish-http`, `libburnish_client`, bundled `bmo-ko` plugin, Admin Console SPA, `burnish-mcp`, and SHA-256 checksums), zero-argument fail-closed `install.sh`, and the [`tiger3p/homebrew-tap`](https://github.com/tiger3p/homebrew-tap) Homebrew formula (`brew install tiger3p/tap/burnish`).
+- **Self-contained Python wheels (`burnish-client`, `ZS-498`)**: Bundles prebuilt `libburnish_client` inside platform wheels (`macosx_14_0_arm64`, `manylinux` `x86_64`/`aarch64` repaired via `delocate` / `auditwheel`) so Python users can install and connect without a Zig or C toolchain, plus `Client.from_client_json("<dir>")` for one-line connection to a `burnish up` instance.
+
+### Changed
+- **Native multi-arch GHCR container builds**: Switched `.github/workflows/release.yml` from single-runner QEMU emulation to native parallel `ubuntu-latest` (`linux/amd64`) + `ubuntu-24.04-arm` (`linux/arm64`) builds with OCI digest manifest merging (`~8.5x` faster release builds).
+
 ## [0.2.1] - 2026-12-30
 
 Synchronized release of **Burnish** (`v0.2.1`) with [Wimble](https://github.com/tiger3p/wimble) (`v0.2.1`).

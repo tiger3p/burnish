@@ -97,18 +97,31 @@ Areas deliberately left out of scope:
 
 ## Getting started
 
-### 1. Single container (node + HTTP API + Admin Console)
+### 1. Install and launch in one command (macOS & Linux)
+
+**Homebrew (`macOS arm64`, `Linux x86_64 / arm64`):**
 
 ```sh
-docker build -t burnish:latest .
-docker run --rm -p 8080:8080 \
-  -e BURNISH_ADMIN_PASSWORD='ChangeMe!2026' \
-  burnish:latest
+brew install tiger3p/tap/burnish
+BURNISH_ADMIN_PASSWORD='ChangeMe!2026' burnish up
 ```
 
-Open **`http://127.0.0.1:8080/`** in your browser and sign in with `admin` / `ChangeMe!2026`.
+**Shell installer (`~/.local`):**
 
-*(To build a smaller image without the optional bundled `bmo-ko` Korean tokenizer models: `docker build --build-arg WITH_BMO_KO=false -t burnish:latest .`)*
+```sh
+curl -fsSL https://raw.githubusercontent.com/tiger3p/burnish/main/scripts/install.sh | sh
+BURNISH_ADMIN_PASSWORD='ChangeMe!2026' ~/.local/bin/burnish up
+```
+
+**Container (`Docker`, prebuilt `amd64` / `arm64` image):**
+
+```sh
+docker run --rm -p 8080:8080 \
+  -e BURNISH_ADMIN_PASSWORD='ChangeMe!2026' \
+  ghcr.io/tiger3p/burnish:latest
+```
+
+`burnish up` initializes `./burnish-data` (internal ECDSA P-256 TLS certificates, `burnish.yaml`, and a ready-to-use native SDK `client.json`) and starts the node, REST API, bundled `bmo-ko` tokenizer plugin, and Admin Console at **`http://127.0.0.1:8080/`** (`admin` / `ChangeMe!2026`; pass `--no-auth` for open local HTTP testing).
 
 ### 2. 3-node Multi-Raft cluster
 
@@ -167,7 +180,7 @@ curl -sS -X POST http://127.0.0.1:8080/v1/search \
 
 ---
 
-## Current boundaries (`v0.2.1`)
+## Current boundaries (`v0.2.2`)
 
 - **Pre-1.0 formats and APIs**: On-disk formats (`BRWAL`, `BRBODY`, `BRIMAGE`, `BRCSR`), wire frames, and HTTP/DSL specs may change before `v1.0.0`.
 - **Memory-resident graph structures and join budgets**: Active HNSW vector graphs and reverse relation CSR indices stay in RAM for millisecond latency (100M+ disk-only vector graphs are outside the current scope), and single-hop supernode fanouts above the configured SIP/work budget (`max_sip_keys = 1_000_000`) fail closed with `QueryTooComplex`. Under `BREAT002` at-rest encryption, `BodyStore`, `WAL`, `BRBLK003` maps, and all non-vector Wimble segment, column, COW overlay, spatial, and filter-index files stream through the bounded 64 KiB AEAD chunk cache with zero anonymous mappings; RAM-resident vector/HNSW structures remain bounded by node memory and `max_anon_map_bytes`.

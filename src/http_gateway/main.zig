@@ -380,7 +380,10 @@ pub fn main(init: std.process.Init) !void {
         } else if (std.mem.eql(u8, flag, "--cluster-metrics")) {
             cluster_metrics_str = val;
         } else if (std.mem.eql(u8, flag, "--console-dir")) {
-            console_dir = val;
+            console_dir = if (std.ascii.eqlIgnoreCase(val, "none") or std.ascii.eqlIgnoreCase(val, "off"))
+                null
+            else
+                val;
         } else if (std.mem.eql(u8, flag, "--workers")) {
             workers = try std.fmt.parseInt(usize, val, 10);
         } else if (std.mem.eql(u8, flag, "--max-body-bytes")) {

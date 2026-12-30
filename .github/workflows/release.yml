@@ -1,4 +1,4 @@
-name: Release Container Image
+name: Release Artifacts & Container Image
 
 on:
   push:
@@ -10,8 +10,8 @@ permissions:
   packages: write
 
 jobs:
-  build:
-    name: Build (${{ matrix.platform }})
+  docker-build:
+    name: Docker (${{ matrix.platform }})
     runs-on: ${{ matrix.runner }}
     strategy:
       fail-fast: false
@@ -96,9 +96,9 @@ jobs:
           docker run --rm burnish:ci-smoke test -f /usr/local/lib/burnish/plugins/libburnish_bmo_ko.so
           docker run --rm burnish:ci-smoke test -f /usr/share/burnish/console/index.html
 
-  merge:
-    name: Publish Multi-Arch Manifest
-    needs: build
+  docker-merge:
+    name: Publish Multi-Arch GHCR Manifest
+    needs: docker-build
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     steps:
@@ -153,3 +153,220 @@ jobs:
           FIRST_TAG: ${{ fromJSON(steps.meta.outputs.json).tags[0] }}
         run: |
           docker buildx imagetools inspect "$FIRST_TAG"
+
+  packages:
+    name: Tarball & Wheel (${{ matrix.target }})
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: macos-latest
+            target: darwin-arm64
+            os: macos
+            lib_ext: dylib
+            sdist_flag: ""
+          - runner: ubuntu-latest
+            target: linux-x86_64
+            os: linux
+            lib_ext: so
+            sdist_flag: "--sdist"
+          - runner: ubuntu-24.04-arm
+            target: linux-arm64
+            os: linux
+            lib_ext: so
+            sdist_flag: ""
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install OpenSSL 3 & patchelf (Linux)
+        if: matrix.os == 'linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends pkg-config libssl-dev patchelf
+
+      - name: Configure OpenSSL 3 (macOS)
+        if: matrix.os == 'macos'
+        run: |
+          export HOMEBREW_NO_AUTO_UPDATE=1
+          export HOMEBREW_NO_INSTALL_CLEANUP=1
+          command -v pkg-config >/dev/null 2>&1 || brew install pkg-config
+          OPENSSL_PREFIX="$(brew --prefix openssl@3 2>/dev/null || true)"
+          if [ -z "${OPENSSL_PREFIX}" ] || [ ! -d "${OPENSSL_PREFIX}" ]; then
+            brew install openssl@3
+            OPENSSL_PREFIX="$(brew --prefix openssl@3)"
+          fi
+          echo "PKG_CONFIG_PATH=${OPENSSL_PREFIX}/lib/pkgconfig:${PKG_CONFIG_PATH:-}" >> "$GITHUB_ENV"
+
+      - name: Setup Zig 0.17.1
+        uses: mlugg/setup-zig@v2
+        with:
+          version: 0.17.1
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: ui/package-lock.json
+
+      - name: Setup Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Package release archive & smoke-test installer
+        run: |
+          if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
+            VER="${GITHUB_REF_NAME#v}"
+          else
+            VER="$(sed -n 's/^[[:space:]]*\.version[[:space:]]*=[[:space:]]*"\([^"]*\)".*/\1/p' build.zig.zon | head -n 1)"
+          fi
+          ./scripts/package-release.sh --version "${VER}" --target "${{ matrix.target }}" --out-dir dist/archives
+          ./scripts/install.sh --from-archive "dist/archives/burnish-${VER}-${{ matrix.target }}.tar.gz" --prefix /tmp/burnish-smoke
+          /tmp/burnish-smoke/bin/burnish build-info
+          /tmp/burnish-smoke/bin/burnish up /tmp/burnish-smoke-db --prepare-only
+          test -f /tmp/burnish-smoke/share/burnish/console/index.html
+          test -f /tmp/burnish-smoke-db/burnish.yaml
+          test -f /tmp/burnish-smoke-db/client.json
+
+      - name: Build, repair, and smoke-test bundled Python wheel
+        run: |
+          python3 -m pip install --upgrade pip wheel setuptools
+          if [ "${{ matrix.os }}" = "macos" ]; then
+            python3 -m pip install delocate
+          else
+            python3 -m pip install auditwheel
+          fi
+          python3 bindings/python/build_wheel.py \
+            --lib "zig-out/lib/libburnish_client.${{ matrix.lib_ext }}" \
+            --out-dir dist/wheels \
+            --repair ${{ matrix.sdist_flag }}
+          python3 -m venv /tmp/burnish-wheel-venv
+          /tmp/burnish-wheel-venv/bin/python3 -m pip install dist/wheels/burnish_client-*.whl
+          (cd /tmp && /tmp/burnish-wheel-venv/bin/python3 -c '
+          import burnish_client
+          lp = burnish_client._default_library_path()
+          assert "_lib/libburnish_client" in lp, lp
+          lib = burnish_client.load_library()
+          assert lib.burnish_client_abi_version() == 1
+          print("Verified repaired wheel:", lp)
+          ')
+
+      - name: Upload release archive
+        uses: actions/upload-artifact@v4
+        with:
+          name: archives-${{ matrix.target }}
+          path: dist/archives/*
+          if-no-files-found: error
+          retention-days: 7
+
+      - name: Upload Python wheel
+        uses: actions/upload-artifact@v4
+        with:
+          name: wheels-${{ matrix.target }}
+          path: dist/wheels/*
+          if-no-files-found: error
+          retention-days: 7
+
+  publish-assets:
+    name: Attach Release Assets & Update Homebrew Tap
+    needs: packages
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Download release archives
+        uses: actions/download-artifact@v4
+        with:
+          path: dist/archives
+          pattern: archives-*
+          merge-multiple: true
+
+      - name: Download Python wheels
+        uses: actions/download-artifact@v4
+        with:
+          path: dist/wheels
+          pattern: wheels-*
+          merge-multiple: true
+
+      - name: Assemble SHA256SUMS.txt, install.sh, and Homebrew formula
+        run: |
+          set -eux
+          VER="${GITHUB_REF_NAME#v}"
+          cp scripts/install.sh dist/archives/install.sh
+          (
+            cd dist/archives
+            cat burnish-"${VER}"-*.tar.gz.sha256 > SHA256SUMS.txt
+          )
+          (
+            cd dist/wheels
+            sha256sum *
+          ) >> dist/archives/SHA256SUMS.txt
+          SHA_DARWIN="$(awk 'NR==1{print $1}' "dist/archives/burnish-${VER}-darwin-arm64.tar.gz.sha256")"
+          SHA_LINUX_X64="$(awk 'NR==1{print $1}' "dist/archives/burnish-${VER}-linux-x86_64.tar.gz.sha256")"
+          SHA_LINUX_ARM="$(awk 'NR==1{print $1}' "dist/archives/burnish-${VER}-linux-arm64.tar.gz.sha256")"
+          ./scripts/render-homebrew-formula.sh \
+            --version "${VER}" \
+            --repo "${GITHUB_REPOSITORY}" \
+            --darwin-arm64-sha256 "${SHA_DARWIN}" \
+            --linux-x86_64-sha256 "${SHA_LINUX_X64}" \
+            --linux-arm64-sha256 "${SHA_LINUX_ARM}" \
+            --output dist/archives/burnish.rb
+          ruby -c dist/archives/burnish.rb
+
+      - name: Upload tarballs, checksums, installer, and wheels to GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          if ! gh release view "${GITHUB_REF_NAME}" -R "${GITHUB_REPOSITORY}" >/dev/null 2>&1; then
+            gh release create "${GITHUB_REF_NAME}" -R "${GITHUB_REPOSITORY}" --title "Burnish ${GITHUB_REF_NAME}" --generate-notes
+          fi
+          gh release upload "${GITHUB_REF_NAME}" -R "${GITHUB_REPOSITORY}" --clobber \
+            dist/archives/burnish-*.tar.gz \
+            dist/archives/burnish-*.tar.gz.sha256 \
+            dist/archives/SHA256SUMS.txt \
+            dist/archives/install.sh \
+            dist/wheels/*
+
+      - name: Update tiger3p/homebrew-tap (when HOMEBREW_TAP_TOKEN is configured)
+        env:
+          HOMEBREW_TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+        run: |
+          if [ -z "${HOMEBREW_TAP_TOKEN:-}" ]; then
+            echo "HOMEBREW_TAP_TOKEN not set; skipping automatic tap push."
+            exit 0
+          fi
+          VER="${GITHUB_REF_NAME#v}"
+          git clone "https://x-access-token:${HOMEBREW_TAP_TOKEN}@github.com/tiger3p/homebrew-tap.git" /tmp/homebrew-tap
+          mkdir -p /tmp/homebrew-tap/Formula
+          cp dist/archives/burnish.rb /tmp/homebrew-tap/Formula/burnish.rb
+          cd /tmp/homebrew-tap
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          if ! git diff --quiet; then
+            git add Formula/burnish.rb
+            git commit -m "burnish ${VER}"
+            git push origin main
+          fi
+
+  publish-pypi:
+    name: Publish Python Wheels to PyPI (OIDC)
+    needs: packages
+    if: startsWith(github.ref, 'refs/tags/v') && vars.PYPI_TRUSTED_PUBLISHING == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      id-token: write
+    steps:
+      - name: Download Python wheels & sdist
+        uses: actions/download-artifact@v4
+        with:
+          path: dist
+          pattern: wheels-*
+          merge-multiple: true
+
+      - name: Publish to PyPI via Trusted Publishing
+        uses: pypa/gh-action-pypi-publish@release/v1

@@ -1,15 +1,30 @@
 [build-system]
-requires = ["setuptools>=61"]
+requires = ["setuptools>=68", "wheel"]
 build-backend = "setuptools.build_meta"
 
 [project]
 name = "burnish-client"
-version = "0.2.1"
-description = "Thin Python ctypes binding over libburnish_client C ABI"
+version = "0.2.2"
+description = "Python ctypes SDK for Burnish over the native TLS libburnish_client C ABI"
 readme = "README.md"
 requires-python = ">=3.9"
 license = { text = "MIT" }
+keywords = ["burnish", "search", "vector-database", "bm25", "hnsw", "raft"]
+classifiers = [
+  "Development Status :: 4 - Beta",
+  "Intended Audience :: Developers",
+  "License :: OSI Approved :: MIT License",
+  "Programming Language :: Python :: 3",
+  "Topic :: Database",
+]
 dependencies = []
 
-[tool.setuptools]
-py-modules = ["burnish_client"]
+[project.urls]
+Homepage = "https://github.com/tiger3p/burnish"
+Repository = "https://github.com/tiger3p/burnish"
+
+[tool.setuptools.packages.find]
+include = ["burnish_client*"]
+
+[tool.setuptools.package-data]
+burnish_client = ["_lib/*.dylib", "_lib/*.so", "_lib/*.so.*", "_lib/*.dll", "py.typed"]

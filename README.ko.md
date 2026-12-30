@@ -97,18 +97,31 @@ Burnish는 전문 검색, 벡터, 동적 엔티티 관계가 쓰기와 동시에
 
 ## 시작하기
 
-### 1. 단일 컨테이너 실행 (노드 + HTTP API + Admin Console)
+### 1. 한 줄 설치 후 바로 실행 (macOS · Linux)
+
+**Homebrew (`macOS arm64`, `Linux x86_64 / arm64`):**
 
 ```sh
-docker build -t burnish:latest .
-docker run --rm -p 8080:8080 \
-  -e BURNISH_ADMIN_PASSWORD='ChangeMe!2026' \
-  burnish:latest
+brew install tiger3p/tap/burnish
+BURNISH_ADMIN_PASSWORD='ChangeMe!2026' burnish up
 ```
 
-브라우저에서 **`http://127.0.0.1:8080/`**을 열고 `admin` / `ChangeMe!2026`으로 로그인하면 바로 사용해 볼 수 있습니다.
+**셸 설치 스크립트 (`~/.local`):**
 
-*(옵션 `bmo-ko` 한국어 형태소 모델을 빼고 더 가벼운 이미지를 만들려면: `docker build --build-arg WITH_BMO_KO=false -t burnish:latest .`)*
+```sh
+curl -fsSL https://raw.githubusercontent.com/tiger3p/burnish/main/scripts/install.sh | sh
+BURNISH_ADMIN_PASSWORD='ChangeMe!2026' ~/.local/bin/burnish up
+```
+
+**컨테이너 (`Docker`, 프리빌트 `amd64` / `arm64` 이미지):**
+
+```sh
+docker run --rm -p 8080:8080 \
+  -e BURNISH_ADMIN_PASSWORD='ChangeMe!2026' \
+  ghcr.io/tiger3p/burnish:latest
+```
+
+`burnish up`은 `./burnish-data` 폴더에 자체 ECDSA P-256 TLS 인증서, `burnish.yaml`, 네이티브 SDK용 `client.json`을 자동으로 준비하고 노드·REST API·번들 `bmo-ko` 한국어 플러그인·Admin Console(**`http://127.0.0.1:8080/`**, `admin` / `ChangeMe!2026`)을 한 프로세스로 띄웁니다(로컬 무인증 HTTP 실험은 `burnish up --no-auth`).
 
 ### 2. 3노드 HA Multi-Raft 클러스터
 
@@ -167,7 +180,7 @@ curl -sS -X POST http://127.0.0.1:8080/v1/search \
 
 ---
 
-## 현재 범위와 한계 (`v0.2.1`)
+## 현재 범위와 한계 (`v0.2.2`)
 
 - **포맷·API 변경 가능성**: `v1.0.0` 전까지는 온디스크 포맷(`BRWAL`, `BRBODY`, `BRIMAGE`, `BRCSR`), 와이어 프레임, HTTP/DSL 스펙이 바뀔 수 있습니다.
 - **메모리 상주 그래프와 조인 예산 경계**: 밀리초 단위 지연을 위해 활성 HNSW 벡터 그래프와 역방향 관계 CSR 인덱스는 RAM 상주형으로 동작하며(1억 건 이상 순수 온디스크 벡터 그래프는 현재 비대상), 단일 홉 100만 키(`max_sip_keys`)를 넘는 슈퍼노드 팬아웃은 예산 가드(`QueryTooComplex`)로 Fail-closed 처리됩니다. `BREAT002` 저장 암호화 모드에서는 `BodyStore`, `WAL`, `BRBLK003` 맵과 모든 비벡터 Wimble 세그먼트·컬럼·COW 오버레이·공간·필터 인덱스 파일이 익명 `mmap` 0바이트로 유한 64 KiB AEAD 청크 캐시를 통해 페이징되며, RAM 상주형 벡터/HNSW 구조만 노드 메모리와 `max_anon_map_bytes` 예산의 제약을 받습니다.

@@ -4,6 +4,7 @@ test {
     _ = @import("sdk/session_test.zig");
     _ = @import("protocol/client/root.zig");
     _ = @import("net/tls.zig");
+    _ = @import("net/cert_gen.zig");
     _ = @import("net/channel_test.zig");
     _ = @import("sdk/request_test.zig");
     _ = @import("sdk/builder_test.zig");

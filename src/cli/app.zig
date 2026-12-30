@@ -76,7 +76,9 @@ fn dispatch(gpa: std.mem.Allocator, io: Io, args: []const []const u8, out: *Io.W
         return code;
     }
 
-    try (if (std.mem.eql(u8, cmd, "serve"))
+    try (if (std.mem.eql(u8, cmd, "up"))
+        @import("up.zig").run(gpa, io, rest, providers, out, .stdout())
+    else if (std.mem.eql(u8, cmd, "serve"))
         @import("serve.zig").run(gpa, io, rest, providers, out, .stdout())
     else if (std.mem.eql(u8, cmd, "admin-reset-password"))
         @import("serve.zig").runAdminResetPassword(gpa, io, rest, providers, out)
@@ -154,6 +156,8 @@ fn printUsage(out: *Io.Writer) !void {
         \\  --korean uses ../share/burnish/korean beside the executable.
         \\
         \\commands:
+        \\  up       [dir] [--http-port 8080] [--native-port 9000] [--bind 127.0.0.1] [--auth|--no-auth]
+        \\                          zero-config local node + REST API + Admin Console (auto-bootstraps TLS & burnish.yaml)
         \\  build-info              executable optimization mode, compiler and architecture as JSON
         \\  admin    <client.json> status|routes|schema|layout|membership|owner|ingest ...
         \\  remote   <client.json> put|patch|delete|search|import ...

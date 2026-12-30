@@ -23,6 +23,7 @@ test {
     _ = @import("cli/import.zig");
     _ = @import("cli/remote.zig");
     _ = @import("cli/serve.zig");
+    _ = @import("cli/up.zig");
     _ = @import("cli/client_config.zig");
     _ = @import("cli/admin.zig");
     _ = @import("cli/admin_render.zig");

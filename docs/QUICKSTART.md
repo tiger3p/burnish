@@ -115,21 +115,24 @@ kubectl port-forward svc/burnish-http 8080:8080
 
 ## 0-bis. Local Native Experience (Without Docker)
 
-### Option E: Install Prebuilt Archive (`macOS arm64`, `Linux x86_64`, `Linux arm64`)
+### Option E: Homebrew or One-Line Prebuilt Installer (`macOS arm64`, `Linux x86_64`, `Linux arm64`)
 
 ```sh
-# From a release archive (verifies sibling .sha256 automatically)
-./scripts/install.sh --from-archive dist/burnish-0.1.0-<target>.tar.gz --prefix ~/.local
-# Or download from a release URL:
-# BURNISH_RELEASE_URL=https://github.com/<owner>/burnish/releases/download/v0.1.0 ./scripts/install.sh
+# Homebrew (macOS & Linux)
+brew install tiger3p/tap/burnish
+BURNISH_ADMIN_PASSWORD='ChangeMe!2026' burnish up
 
-burnish-dev-up --profile rag-acl --seed
+# Or zero-dependency shell installer (verifies SHA-256 fail-closed into ~/.local)
+curl -fsSL https://raw.githubusercontent.com/tiger3p/burnish/main/scripts/install.sh | sh
+BURNISH_ADMIN_PASSWORD='ChangeMe!2026' ~/.local/bin/burnish up
 ```
+
+`burnish up [dir]` initializes `<dir>` (default `./burnish-data`) with private `0o600` ECDSA P-256 TLS certificates, `burnish.yaml`, and `<dir>/client.json` (ready for `burnish admin burnish-data/client.json status`, `burnish import`, and Python `Client.from_client_json("burnish-data")`), and serves the REST API + built-in Admin Console on `http://127.0.0.1:8080/`.
 
 To package a local ReleaseFast archive (`darwin-arm64`, `linux-x86_64`, `linux-arm64`):
 
 ```sh
-./scripts/package-release.sh --version 0.1.0
+./scripts/package-release.sh
 ```
 
 ### Option F: From Source Checkout (One Command)
@@ -180,7 +183,7 @@ node tools/mcp/test_e2e.mjs
 
 - Zig toolchain (`mise exec -- zig version`, or repository toolchain)
 - OpenSSL 3.x (`libssl` / `libcrypto` via pkg-config)
-- Optional: Python 3.10+ (for `bindings/python/burnish_client.py`), Node.js 22+ (for benchmark scripts using `JSON.rawJSON`)
+- Optional: Python 3.10+ (for `bindings/python/burnish_client/`), Node.js 22+ (for benchmark scripts using `JSON.rawJSON`)
 
 ## 1. Build Binaries and Native Client Library
 

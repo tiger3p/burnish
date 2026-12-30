@@ -33,7 +33,7 @@ if [ "$#" -gt 0 ]; then
       shift
       exec "$BURNISH_HTTP_BIN" "$@"
       ;;
-    serve|admin|admin-reset-password|remote|import|build-info|create|index|search|position-search|binary-values|json-values|aggregate|histogram|ranges|stats|terms-stats|terms|highlight|offsets|explain|knn|hybrid|check|delete|delete-query|info|optimize)
+    up|serve|admin|admin-reset-password|remote|import|build-info|create|index|search|position-search|binary-values|json-values|aggregate|histogram|ranges|stats|terms-stats|terms|highlight|offsets|explain|knn|hybrid|check|delete|delete-query|info|optimize)
       exec "$BURNISH_BIN" "$@"
       ;;
     *)

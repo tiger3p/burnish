@@ -1,5 +1,7 @@
 #!/usr/bin/env sh
-# Package prebuilt Burnish release artifacts + MCP server + Quickstart/RAG-ACL demos + licenses.
+# Package prebuilt Burnish release artifacts (`burnish`, `burnish-http`,
+# `libburnish_client`, bundled `bmo-ko` tokenizer plugin, Admin Console SPA,
+# MCP server, Quickstart/RAG-ACL demos, headers, and licenses).
 #
 # Supported targets:
 #   - darwin-arm64  (macOS Apple Silicon)
@@ -7,18 +9,20 @@
 #   - linux-arm64   (Linux aarch64)
 #
 # Usage:
-#   ./scripts/package-release.sh [--version 0.1.0] [--target darwin-arm64] [--out-dir dist] [--skip-build] [--skip-ui]
+#   ./scripts/package-release.sh [--version 0.2.2] [--target darwin-arm64] [--out-dir dist]
+#                                [--skip-build] [--skip-ui] [--skip-bmo-ko]
 
 set -eu
 
 SCRIPT_DIR="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)"
 REPO_ROOT="$(CDPATH= cd -- "$SCRIPT_DIR/.." && pwd)"
 
-VERSION="0.1.0"
+VERSION=""
 TARGET=""
 OUT_DIR="$REPO_ROOT/dist"
 SKIP_BUILD=0
 SKIP_UI=0
+SKIP_BMO_KO=0
 
 while [ "$#" -gt 0 ]; do
   case "$1" in
@@ -42,8 +46,12 @@ while [ "$#" -gt 0 ]; do
       SKIP_UI=1
       shift
       ;;
+    --skip-bmo-ko)
+      SKIP_BMO_KO=1
+      shift
+      ;;
     -h|--help)
-      sed -n '2,12p' "$0"
+      sed -n '2,14p' "$0"
       exit 0
       ;;
     *)
@@ -52,6 +60,15 @@ while [ "$#" -gt 0 ]; do
       ;;
   esac
 done
+
+if [ -z "$VERSION" ]; then
+  VERSION="$(sed -n 's/^[[:space:]]*\.version[[:space:]]*=[[:space:]]*"\([^"]*\)".*/\1/p' "$REPO_ROOT/build.zig.zon" | head -n 1)"
+fi
+VERSION="${VERSION#v}"
+if [ -z "$VERSION" ]; then
+  echo "Could not determine Burnish version from build.zig.zon (pass --version)." >&2
+  exit 1
+fi
 
 detect_host_target() {
   os_raw="$(uname -s)"
@@ -92,13 +109,21 @@ case "$TARGET" in
     ;;
 esac
 
+HOST_TARGET="$(detect_host_target)"
+
 if [ "$SKIP_BUILD" -eq 0 ]; then
-  HOST_TARGET="$(detect_host_target)"
   if [ "$TARGET" = "$HOST_TARGET" ]; then
-    (cd "$REPO_ROOT" && zig build -Doptimize=ReleaseFast)
+    (cd "$REPO_ROOT" && zig build -Doptimize=ReleaseFast -Dstrip=true)
+    if [ "$SKIP_BMO_KO" -eq 0 ] && [ -f "$REPO_ROOT/plugins/bmo-ko/build.zig" ]; then
+      echo "[package] Building bundled bmo-ko tokenizer plugin..."
+      (cd "$REPO_ROOT/plugins/bmo-ko" && zig build -Doptimize=ReleaseFast)
+    fi
   else
     echo "[package] Cross-building target=$ZIG_TARGET (requires target OpenSSL 3 pkg-config sysroot)..."
-    (cd "$REPO_ROOT" && zig build -Doptimize=ReleaseFast -Dtarget="$ZIG_TARGET")
+    (cd "$REPO_ROOT" && zig build -Doptimize=ReleaseFast -Dstrip=true -Dtarget="$ZIG_TARGET")
+    if [ "$SKIP_BMO_KO" -eq 0 ] && [ -f "$REPO_ROOT/plugins/bmo-ko/build.zig" ]; then
+      (cd "$REPO_ROOT/plugins/bmo-ko" && zig build -Doptimize=ReleaseFast -Dtarget="$ZIG_TARGET")
+    fi
   fi
 fi
 
@@ -156,17 +181,24 @@ cp "$ZIG_OUT/include/burnish_client.h" "$STAGE/include/"
 [ -f "$ZIG_OUT/include/burnish_plugin.h" ] && cp "$ZIG_OUT/include/burnish_plugin.h" "$STAGE/include/"
 [ -f "$ZIG_OUT/include/wimble_tokenizer_plugin.h" ] && cp "$ZIG_OUT/include/wimble_tokenizer_plugin.h" "$STAGE/include/"
 cp -R "$ZIG_OUT/share/licenses/burnish" "$STAGE/share/licenses/burnish"
+
+BMO_OUT="$REPO_ROOT/plugins/bmo-ko/zig-out/lib"
+if [ "$SKIP_BMO_KO" -eq 0 ] && [ -f "$BMO_OUT/libburnish_bmo_ko.$LIB_EXT" ] && [ -f "$BMO_OUT/libbmo.$LIB_EXT" ]; then
+  mkdir -p "$STAGE/lib/burnish/plugins"
+  cp "$BMO_OUT/libburnish_bmo_ko.$LIB_EXT" "$BMO_OUT/libbmo.$LIB_EXT" "$STAGE/lib/burnish/plugins/"
+fi
+
 if [ "$SKIP_UI" -eq 0 ] && [ -d "$REPO_ROOT/ui/dist" ]; then
   mkdir -p "$STAGE/share/burnish"
   cp -R "$REPO_ROOT/ui/dist" "$STAGE/share/burnish/console"
 fi
-cp "$REPO_ROOT/scripts/dev-up.sh" "$STAGE/scripts/"
+cp "$REPO_ROOT/scripts/dev-up.sh" "$REPO_ROOT/scripts/install.sh" "$STAGE/scripts/"
 cp "$REPO_ROOT/tools/mcp/burnish-mcp.mjs" "$REPO_ROOT/tools/mcp/package.json" "$REPO_ROOT/tools/mcp/README.md" "$STAGE/tools/mcp/"
 cp "$REPO_ROOT/examples/quickstart/node.json" "$STAGE/examples/quickstart/"
 cp "$REPO_ROOT/examples/rag-acl/node.json" "$REPO_ROOT/examples/rag-acl/demo.mjs" "$STAGE/examples/rag-acl/"
 cp "$REPO_ROOT/testdata/client-tls/localhost.pem" "$REPO_ROOT/testdata/client-tls/localhost-key.pem" "$STAGE/testdata/client-tls/"
 cp "$REPO_ROOT/docs/QUICKSTART.md" "$REPO_ROOT/docs/RUN.md" "$STAGE/docs/"
-chmod +x "$STAGE/bin/burnish" "$STAGE/bin/burnish-http" "$STAGE/scripts/dev-up.sh" "$STAGE/tools/mcp/burnish-mcp.mjs" "$STAGE/examples/rag-acl/demo.mjs"
+chmod +x "$STAGE/bin/burnish" "$STAGE/bin/burnish-http" "$STAGE/scripts/dev-up.sh" "$STAGE/scripts/install.sh" "$STAGE/tools/mcp/burnish-mcp.mjs" "$STAGE/examples/rag-acl/demo.mjs"
 
 mkdir -p "$OUT_DIR"
 ARCHIVE="$OUT_DIR/${PKG_NAME}.tar.gz"

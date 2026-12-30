@@ -436,6 +436,7 @@ pub fn runWithProviders(a: std.mem.Allocator, io: std.Io, args: []const []const 
     var cli_http_listen_set = false;
     var cli_http_listen: ?std.Io.net.IpAddress = null;
     var cli_http_workers: ?usize = null;
+    var cli_http_console_dir_set = false;
     var cli_http_console_dir: ?[]const u8 = null;
     var cli_http_require_auth = false;
     {
@@ -477,7 +478,11 @@ pub fn runWithProviders(a: std.mem.Allocator, io: std.Io, args: []const []const 
             } else if (std.mem.eql(u8, arg, "--console-dir")) {
                 if (ai + 1 >= args.len) return error.Usage;
                 ai += 1;
-                cli_http_console_dir = args[ai];
+                cli_http_console_dir_set = true;
+                cli_http_console_dir = if (std.ascii.eqlIgnoreCase(args[ai], "none") or std.ascii.eqlIgnoreCase(args[ai], "off"))
+                    null
+                else
+                    args[ai];
             } else if (std.mem.eql(u8, arg, "--http-require-auth")) {
                 cli_http_require_auth = true;
             } else if (!std.mem.startsWith(u8, arg, "-") and config_path == null) {
@@ -506,7 +511,7 @@ pub fn runWithProviders(a: std.mem.Allocator, io: std.Io, args: []const []const 
     if (cli_cipher_name) |cn| config.encryption_cipher = cn;
     if (cli_http_listen_set) config.http_listen = cli_http_listen;
     if (cli_http_workers) |hw| config.http_workers = hw;
-    if (cli_http_console_dir) |cd| config.http_console_dir = cd;
+    if (cli_http_console_dir_set) config.http_console_dir = cli_http_console_dir;
     if (cli_http_require_auth) config.http_require_auth = true;
 
     const proc_res = computeProcessResources(config);

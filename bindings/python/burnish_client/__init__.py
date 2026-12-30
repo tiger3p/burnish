@@ -220,12 +220,33 @@ def _default_library_path() -> str:
     env_path = os.environ.get("BURNISH_CLIENT_LIB")
     if env_path:
         return env_path
-    ext = ".dylib" if sys.platform == "darwin" else ".so"
-    repo_root = Path(__file__).resolve().parents[2]
-    candidate = repo_root / "zig-out" / "lib" / f"libburnish_client{ext}"
-    if candidate.exists():
-        return str(candidate)
-    return f"libburnish_client{ext}"
+    if sys.platform == "darwin":
+        ext = ".dylib"
+    elif sys.platform == "win32":
+        ext = ".dll"
+    else:
+        ext = ".so"
+    lib_name = f"libburnish_client{ext}"
+    pkg_dir = Path(__file__).resolve().parent
+    bundled = pkg_dir / "_lib" / lib_name
+    if bundled.is_file():
+        return str(bundled)
+    # In-repo development layout (`bindings/python/burnish_client/__init__.py` -> `<repo>/zig-out/lib/`).
+    for ancestor in pkg_dir.parents:
+        candidate = ancestor / "zig-out" / "lib" / lib_name
+        if candidate.is_file():
+            return str(candidate)
+    # Installed prefix locations (`brew`, `install.sh --prefix ~/.local`, virtualenv, `/usr/local`).
+    for prefix in (
+        Path(sys.prefix),
+        Path.home() / ".local",
+        Path("/opt/homebrew"),
+        Path("/usr/local"),
+    ):
+        candidate = prefix / "lib" / lib_name
+        if candidate.is_file():
+            return str(candidate)
+    return lib_name
 
 
 def load_library(path: Optional[str] = None) -> ctypes.CDLL:
@@ -748,6 +769,58 @@ class Client:
 
         self._cb_completed = _COMPLETED_CB(_dispatch_completed)
         self._cb_closed = _CLOSED_CB(_dispatch_closed)
+
+    @classmethod
+    def from_client_json(cls, path: str | Path = "burnish-data", **overrides: Any) -> "Client":
+        """Connect using `<dir>/client.json` (or a direct `client.json` path) created by `burnish up`."""
+        target = Path(path).expanduser()
+        if target.is_dir():
+            target = target / "client.json"
+        raw = json.loads(target.read_text(encoding="utf-8"))
+        c = raw.get("client")
+        if not isinstance(c, dict):
+            raise BurnishError(Status.INVALID_JSON, f"missing 'client' object in {target}")
+
+        base_dir = target.resolve().parent
+        cred = c.get("credential")
+        cred_file = c.get("credential_file")
+        if (cred is None) == (cred_file is None):
+            raise BurnishError(Status.INVALID_ARG, "client.json must set exactly one of credential or credential_file")
+        if cred_file is not None:
+            cf_path = Path(cred_file)
+            if not cf_path.is_absolute():
+                cf_path = base_dir / cf_path
+            credential = cf_path.read_text(encoding="utf-8").rstrip("\r\n")
+        else:
+            credential = str(cred)
+
+        trust_pem_file: Optional[str] = None
+        trust = c.get("trust")
+        if isinstance(trust, dict) and "file" in trust and trust["file"] is not None:
+            tp = Path(str(trust["file"]))
+            if not tp.is_absolute():
+                tp = base_dir / tp
+            trust_pem_file = str(tp)
+
+        kwargs: dict[str, Any] = {
+            "credential": credential,
+            "trust_pem_file": trust_pem_file,
+        }
+        eps = c.get("endpoints")
+        ep = c.get("endpoint")
+        if isinstance(eps, list) and len(eps) > 0:
+            kwargs["endpoints"] = [(str(item["host"]), int(item["port"]), item.get("server_name")) for item in eps]
+        elif isinstance(ep, dict):
+            kwargs["host"] = str(ep["host"])
+            kwargs["port"] = int(ep["port"])
+            if ep.get("server_name"):
+                kwargs["server_name"] = str(ep["server_name"])
+        if c.get("expected_domain_hex"):
+            kwargs["expected_domain_hex"] = str(c["expected_domain_hex"])
+        if c.get("expected_client"):
+            kwargs["expected_client"] = str(c["expected_client"])
+        kwargs.update(overrides)
+        return cls(**kwargs)
 
     def _require_handle(self) -> ctypes.c_void_p:
         if not self._handle:

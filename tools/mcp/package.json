@@ -1,11 +1,29 @@
 {
   "name": "burnish-mcp",
-  "version": "0.2.1",
+  "version": "0.2.2",
   "description": "Zero-dependency MCP stdio server for Burnish (Hybrid RAG, Multi-Hop ACL Joins, Atomic CRUD)",
+  "license": "MIT",
   "type": "module",
   "bin": {
     "burnish-mcp": "./burnish-mcp.mjs"
   },
+  "files": [
+    "burnish-mcp.mjs",
+    "README.md"
+  ],
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/tiger3p/burnish.git",
+    "directory": "tools/mcp"
+  },
+  "keywords": [
+    "burnish",
+    "mcp",
+    "model-context-protocol",
+    "search",
+    "vector-database",
+    "rag"
+  ],
   "engines": {
     "node": ">=22.0.0"
   },
