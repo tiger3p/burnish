@@ -339,6 +339,10 @@ fn parseFieldSpec(schema: *Schema, spec: []const u8) !void {
             def.dimensions = try std.fmt.parseInt(u16, flag[5..], 10);
         } else if (std.mem.startsWith(u8, flag, "index=")) {
             def.vector_index.algorithm = std.meta.stringToEnum(burnish.vector_config.Algorithm, flag[6..]) orelse return error.Usage;
+        } else if (std.mem.startsWith(u8, flag, "quant=")) {
+            def.vector_index.quantization = std.meta.stringToEnum(burnish.vector_config.Quantization, flag[6..]) orelse return error.Usage;
+        } else if (std.mem.eql(u8, flag, "on_disk")) {
+            def.vector_index.on_disk = true;
         } else if (std.mem.startsWith(u8, flag, "kind=")) {
             def.vector_kind = std.meta.stringToEnum(burnish.vector_config.Kind, flag[5..]) orelse return error.Usage;
         } else if (std.mem.startsWith(u8, flag, "modifier=")) {
@@ -960,6 +964,62 @@ fn cmdSearch(gpa: std.mem.Allocator, io: Io, args: []const []const u8, providers
     if (cursor_bytes) |bytes| try out.print("next_cursor={x}\n", .{bytes});
 }
 
+fn parseMultiDenseJson(arena: std.mem.Allocator, raw: []const u8, dims: u16, metric: burnish.vectors.Metric) !burnish.vector_search.MultiDense {
+    if (dims == 0) return error.InvalidVector;
+    const parsed = std.json.parseFromSlice(std.json.Value, arena, raw, .{}) catch return error.InvalidVector;
+    switch (parsed.value) {
+        .array => |rows| {
+            if (rows.items.len == 0 or rows.items.len > std.math.maxInt(u32)) return error.InvalidVector;
+            const total = std.math.mul(usize, rows.items.len, dims) catch return error.InvalidVector;
+            const values = try arena.alloc(f32, total);
+            for (rows.items, 0..) |row, r_idx| {
+                if (row != .array or row.array.items.len != dims) return error.InvalidVector;
+                const dst = values[r_idx * dims ..][0..dims];
+                var sq_norm: f64 = 0;
+                for (row.array.items, dst) |item, *out_v| {
+                    const v: f32 = switch (item) {
+                        .float => |f| @floatCast(f),
+                        .integer => |n| @floatFromInt(n),
+                        else => return error.InvalidVector,
+                    };
+                    if (!std.math.isFinite(v)) return error.InvalidVector;
+                    out_v.* = v;
+                    sq_norm += @as(f64, v) * @as(f64, v);
+                }
+                if (metric == .cosine and !(sq_norm > 0 and std.math.isFinite(sq_norm))) return error.InvalidVector;
+            }
+            return .{ .values = values, .rows = @intCast(rows.items.len) };
+        },
+        .object => |obj| {
+            const rows_v = obj.get("rows") orelse return error.InvalidVector;
+            const vals_v = obj.get("values") orelse return error.InvalidVector;
+            if (rows_v != .integer or rows_v.integer <= 0 or rows_v.integer > std.math.maxInt(u32) or vals_v != .array) return error.InvalidVector;
+            const rows: u32 = @intCast(rows_v.integer);
+            const expected = std.math.mul(usize, rows, dims) catch return error.InvalidVector;
+            if (vals_v.array.items.len != expected) return error.InvalidVector;
+            const values = try arena.alloc(f32, expected);
+            for (0..rows) |r_idx| {
+                const dst = values[r_idx * dims ..][0..dims];
+                var sq_norm: f64 = 0;
+                for (0..dims) |d_idx| {
+                    const item = vals_v.array.items[r_idx * dims + d_idx];
+                    const v: f32 = switch (item) {
+                        .float => |f| @floatCast(f),
+                        .integer => |n| @floatFromInt(n),
+                        else => return error.InvalidVector,
+                    };
+                    if (!std.math.isFinite(v)) return error.InvalidVector;
+                    dst[d_idx] = v;
+                    sq_norm += @as(f64, v) * @as(f64, v);
+                }
+                if (metric == .cosine and !(sq_norm > 0 and std.math.isFinite(sq_norm))) return error.InvalidVector;
+            }
+            return .{ .values = values, .rows = rows };
+        },
+        else => return error.InvalidVector,
+    }
+}
+
 fn cmdVector(gpa: std.mem.Allocator, io: Io, args: []const []const u8, providers: []const burnish.analysis.Provider, hybrid_mode: bool, out: *Io.Writer) !void {
     const first_flag: usize = if (hybrid_mode) 4 else 3;
     if (args.len < first_flag) return error.Usage;
@@ -971,11 +1031,10 @@ fn cmdVector(gpa: std.mem.Allocator, io: Io, args: []const []const u8, providers
     const fid = r.schema.fieldByName(args[if (hybrid_mode) @as(usize, 2) else 1]) orelse return error.UnknownField;
     const def = r.schema.field(fid);
     if (def.type != .vector) return error.NotVector;
-    if (hybrid_mode and def.vector_kind != .dense) return error.InvalidVector;
     const input: burnish.vector_search.Input = switch (def.vector_kind) {
         .dense => .{ .dense = try burnish.vectors.parseJson(arena, args[first_flag - 1], def.dimensions, def.metric) },
         .sparse => .{ .sparse = (try std.json.parseFromSlice(burnish.vector_search.Sparse, arena, args[first_flag - 1], .{ .allocate = .alloc_always })).value },
-        .multi_dense => return error.InvalidVector,
+        .multi_dense => .{ .multi_dense = try parseMultiDenseJson(arena, args[first_flag - 1], def.dimensions, def.metric) },
     };
     var top_k: usize = 10;
     var options = burnish.search.HybridOptions{};
@@ -1011,7 +1070,7 @@ fn cmdVector(gpa: std.mem.Allocator, io: Io, args: []const []const u8, providers
     }
     const filter: ?burnish.search.Query = if (where) |w| try burnish.query_parser.parseWithOptions(arena, &r.schema, w, parser_options) else null;
     const result: burnish.search.VectorSearchResult = if (hybrid_mode) blk: {
-        const hybrid = try r.hybridSearch(arena, try burnish.query_parser.parseWithOptions(arena, &r.schema, args[1], parser_options), fid, input.dense, top_k, filter, options);
+        const hybrid = try r.hybridInputSearch(arena, try burnish.query_parser.parseWithOptions(arena, &r.schema, args[1], parser_options), fid, input, top_k, filter, options);
         break :blk .{ .hits = hybrid.hits, .stats = hybrid.vector_stats };
     } else try r.vectorSearchWithFilters(arena, fid, input, top_k, .{ .result = filter, .idf_corpus = if (idf_corpus) |text| try burnish.query_parser.parseWithOptions(arena, &r.schema, text, parser_options) else null }, options.vector_search);
     try printHits(&r, arena, result.hits, out);

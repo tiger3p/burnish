@@ -1063,6 +1063,296 @@ test "ZS-491/ZS-493 BREAT002 encrypted ShardWorker indexes, patches, deletes, ch
     }
 }
 
+test "ZS-508 BREAT002 encrypted ShardWorker indexes, patches, deletes, merges, checkpoints, restarts, and searches dense HNSW, binary HNSW, sparse IDF, and MUVERA multi_dense with zero anonymous mmap" {
+    const a = std.testing.allocator;
+    const raw_io = std.testing.io;
+    const cipher_mod = @import("../storage/at_rest_cipher.zig");
+    const enc_io_mod = @import("../storage/encrypted_io.zig");
+
+    const algorithms = [_]cipher_mod.Algorithm{ .xchacha20_poly1305, .aes_256_gcm };
+    for (algorithms, 0..) |cipher_alg, alg_idx| {
+        var shard_dir = std.testing.tmpDir(.{});
+        defer shard_dir.cleanup();
+        const kek: [32]u8 = @splat(@as(u8, 0xa1) + @as(u8, @intCast(alg_idx)));
+        const ring = try cipher_mod.loadOrInitKeyringFile(a, raw_io, shard_dir.dir, "encryption.key", kek, cipher_alg, true);
+        const ch = try cipher_mod.CipherHandle.create(a, raw_io, kek, ring);
+        defer ch.destroy();
+
+        // Strict `max_anon_map_bytes = 1` enforces ZERO anonymous mmap bytes (`mapped_anon_bytes == 0`)
+        // across ALL files including `.vector`, `.hnsw`, and `.vextra` (dense HNSW scalar8/binary,
+        // sparse IDF postings, and MUVERA multi_dense FDE HNSW + exact MaxSim rescoring)!
+        const enc = try enc_io_mod.EncryptedStorageIo.createWithCaps(a, raw_io, ch, 1, 2 * 1024 * 1024);
+        defer enc.destroy();
+
+        const raw_root = try envs.Environment.create(a, raw_io, null);
+        defer raw_root.destroy() catch unreachable;
+        const data_env = try budget.Budget.createEnvironment(raw_root, 128 * 1024 * 1024);
+        defer data_env.destroy() catch unreachable;
+
+        const enc_root = try envs.Environment.create(a, enc.io(), null);
+        defer enc_root.destroy() catch unreachable;
+        const native_env = try budget.Budget.createEnvironment(enc_root, 128 * 1024 * 1024);
+        defer native_env.destroy() catch unreachable;
+
+        var raw_schema = model_schema.Schema.init(a);
+        defer raw_schema.deinit();
+        _ = try raw_schema.addField(.{ .name = "title", .type = .text, .indexed = true, .stored = true });
+        _ = try raw_schema.addField(.{ .name = "tag", .type = .string, .indexed = false, .stored = true, .fast = true });
+        _ = try raw_schema.addField(.{ .name = "rank", .type = .u64, .stored = true, .filter_index = true });
+        _ = try raw_schema.addField(.{
+            .name = "emb",
+            .type = .vector,
+            .vector_kind = .dense,
+            .dimensions = 4,
+            .metric = .cosine,
+            .stored = true,
+            .vector_index = .{ .algorithm = .hnsw, .quantization = .scalar8, .hnsw = .{ .m = 8, .ef_construction = 32 } },
+        });
+        _ = try raw_schema.addField(.{
+            .name = "emb_bin",
+            .type = .vector,
+            .vector_kind = .dense,
+            .dimensions = 4,
+            .metric = .dot,
+            .stored = true,
+            .vector_index = .{ .algorithm = .hnsw, .quantization = .binary, .hnsw = .{ .m = 8, .ef_construction = 32 } },
+        });
+        _ = try raw_schema.addField(.{
+            .name = "sp",
+            .type = .vector,
+            .vector_kind = .sparse,
+            .sparse_modifier = .idf,
+            .metric = .dot,
+            .stored = true,
+        });
+        _ = try raw_schema.addField(.{
+            .name = "colbert",
+            .type = .vector,
+            .vector_kind = .multi_dense,
+            .dimensions = 4,
+            .metric = .cosine,
+            .stored = true,
+            .vector_index = .{
+                .algorithm = .muvera,
+                .quantization = .scalar8,
+                .hnsw = .{ .m = 8, .ef_construction = 32 },
+                .muvera = .{ .num_repetitions = 2, .simhash_projections = 2, .projection_dimensions = 4 },
+            },
+        });
+
+        const sschema = try Schema.create(native_env, "vdoc", &raw_schema, &.{});
+        defer sschema.release();
+        const lane_limits = LaneLimits{ .heap = 32 * 1024 * 1024, .disk = 64 * 1024 * 1024, .mapping = 64 * 1024 * 1024 };
+        const domain: [16]u8 = @splat(0x58);
+        const boot: [16]u8 = @splat(0x85);
+        const shard_id: u64 = 795 + alg_idx;
+
+        // 1. Index 36 docs across multiple commits & checkpoints, update doc-1, delete doc-2,
+        //    and compact/merge segments under `max_anon_map_bytes = 1`.
+        {
+            const w = try ShardWorker.openWithProvidersOpts(
+                data_env,
+                native_env,
+                shard_dir.dir,
+                domain,
+                shard_id,
+                0,
+                std.math.maxInt(u64),
+                boot,
+                sschema,
+                &.{},
+                lane_limits,
+                64 * 1024,
+                .{ .cipher_handle = ch },
+            );
+            defer w.destroy();
+
+            var outcomes: std.ArrayList(ItemOutcome) = .empty;
+            defer outcomes.deinit(a);
+
+            var idx: u64 = 1;
+            for (0..36) |i| {
+                var key_buf: [32]u8 = undefined;
+                const key = try std.fmt.bufPrint(&key_buf, "v-{d}", .{i});
+                const is_anchor = (i == 0);
+                const e0: f32 = if (is_anchor) 1.0 else 0.05;
+                const e1: f32 = if (is_anchor) 0.0 else 0.99;
+                const e2: f32 = @as(f32, @floatFromInt(i % 7)) * 0.04;
+                const e3: f32 = if (i == 1) 1.0 else 0.02;
+                const b0: f32 = if (is_anchor) 1.0 else -1.0;
+                const b1: f32 = if (is_anchor) 1.0 else -0.5;
+                const b2: f32 = if (i % 2 == 0) 0.5 else -0.5;
+                const b3: f32 = if (is_anchor) 1.0 else -1.0;
+                const sp_w: f32 = if (is_anchor) 5.0 else 0.25;
+                const body_json = try std.fmt.allocPrint(
+                    a,
+                    "{{\"fields\":{{\"title\":\"encrypted vector doc {d} {s}\",\"tag\":\"g-{d}\",\"rank\":{d},\"emb\":[{d:.4},{d:.4},{d:.4},{d:.4}],\"emb_bin\":[{d:.4},{d:.4},{d:.4},{d:.4}],\"sp\":{{\"indices\":[1,7],\"values\":[{d:.4},1.0]}},\"colbert\":[[{d:.4},{d:.4},{d:.4},{d:.4}],[{d:.4},{d:.4},{d:.4},{d:.4}]]}}}}",
+                    .{ i, if (is_anchor) "muvera" else "other", i % 4, 10 + i, e0, e1, e2, e3, b0, b1, b2, b3, sp_w, e0, e1, e2, e3, e3, e2, e0, e1 },
+                );
+                defer a.free(body_json);
+                const wire = try encodeTestMutation(a, .{ .domain = domain, .operation = .put, .key = .{ .kind = "vdoc", .key = key } }, body_json);
+                defer a.free(wire);
+                var rid_buf: [32]u8 = undefined;
+                const rid = try std.fmt.bufPrint(&rid_buf, "v508-{d}", .{idx});
+                const prep = try shard_codec.prepareSdkMutation(a, sschema, domain, rid, wire, 1 << 20);
+                defer a.free(prep.body_owned);
+                const batch = try shard_state.encodeBatch(a, shard_id, &.{prep.item});
+                defer batch.release();
+                outcomes.clearRetainingCapacity();
+                try w.applyCommitted(a, idx, 1, idx * 1000, batch.bytes(), &outcomes, null);
+                idx += 1;
+                if (i == 5 or i == 11 or i == 17 or i == 23 or i == 29) _ = try w.checkpoint(null);
+            }
+
+            // Column-only PATCH on v-0 (`tag`, `rank`) + full replacement PUT on v-1 + DELETE on v-2.
+            const pat_wire = try encodeTestMutation(a, .{ .domain = domain, .operation = .patch, .key = .{ .kind = "vdoc", .key = "v-0" } }, "{\"fields\":{\"tag\":\"vip-muvera\",\"rank\":9999}}");
+            defer a.free(pat_wire);
+            const rep_wire = try encodeTestMutation(a, .{ .domain = domain, .operation = .put, .key = .{ .kind = "vdoc", .key = "v-1" } }, "{\"fields\":{\"title\":\"replaced doc\",\"tag\":\"g-1\",\"rank\":11,\"emb\":[0.0,1.0,0.0,0.0],\"emb_bin\":[-1.0,-1.0,-1.0,-1.0],\"sp\":{\"indices\":[2],\"values\":[1.0]},\"colbert\":[[0.0,1.0,0.0,0.0],[0.0,0.0,1.0,0.0]]}}");
+            defer a.free(rep_wire);
+            const del_wire = try encodeTestMutation(a, .{ .domain = domain, .operation = .delete, .key = .{ .kind = "vdoc", .key = "v-2" } }, null);
+            defer a.free(del_wire);
+            const prep_pat = try shard_codec.prepareSdkMutation(a, sschema, domain, "v508-pat", pat_wire, 1 << 20);
+            defer a.free(prep_pat.body_owned);
+            const prep_rep = try shard_codec.prepareSdkMutation(a, sschema, domain, "v508-rep", rep_wire, 1 << 20);
+            defer a.free(prep_rep.body_owned);
+            const prep_del = try shard_codec.prepareSdkMutation(a, sschema, domain, "v508-del", del_wire, 1 << 20);
+            defer a.free(prep_del.body_owned);
+            const delta_batch = try shard_state.encodeBatch(a, shard_id, &.{ prep_pat.item, prep_rep.item, prep_del.item });
+            defer delta_batch.release();
+            outcomes.clearRetainingCapacity();
+            try w.applyCommitted(a, idx, 1, idx * 1000, delta_batch.bytes(), &outcomes, null);
+
+            // Force multi-part merge/compaction (>4 live parts triggers geometric vector merge!)
+            // and encrypted BRIMAGE7 checkpoint, all under `max_anon_map_bytes = 1`.
+            const parts_before_compact = w.indexer.current.native().livePartCount();
+            try std.testing.expect(parts_before_compact > 4);
+            try w.compactPartsOnline();
+            try std.testing.expect(w.indexer.current.native().livePartCount() < parts_before_compact);
+            _ = try w.checkpoint(null);
+            try std.testing.expectEqual(@as(usize, 0), enc.mapped_anon_bytes.load(.acquire));
+            try std.testing.expect(enc.cache_hits.load(.monotonic) > 0);
+        }
+
+        // 2. Cold restart from encrypted `BRIMAGE7` with `max_anon_map_bytes = 1`:
+        //    verify dense HNSW (scalar8), binary HNSW, sparse IDF, MUVERA multi_dense, and hybrid RRF!
+        {
+            const w2 = try ShardWorker.openWithProvidersOpts(
+                data_env,
+                native_env,
+                shard_dir.dir,
+                domain,
+                shard_id,
+                0,
+                std.math.maxInt(u64),
+                boot,
+                sschema,
+                &.{},
+                lane_limits,
+                64 * 1024,
+                .{ .cipher_handle = ch },
+            );
+            defer w2.destroy();
+            try std.testing.expect(w2.adopted_restart_image);
+            try std.testing.expectEqual(@as(u64, 35), w2.indexer.current.statistics().documents);
+            try std.testing.expectEqual(@as(usize, 0), enc.mapped_anon_bytes.load(.acquire));
+
+            var meta = meta_state.MetaState.init(a);
+            defer meta.deinit();
+            const voters = [_]t.NodeId{1};
+            const p1 = try meta_state.encodeCommand(a, .{ .put_placement = .{ .shard_id = shard_id, .kind = "vdoc", .range_first = 0, .range_last = std.math.maxInt(u64), .voters = &voters, .epoch = 1 } });
+            defer p1.release();
+            try meta.apply(1, 1, p1.bytes());
+
+            var clock: hlc.Clock = .{ .io = raw_io };
+            var router = hlc_snapshot.SnapshotRouter.init(a, 1, &clock);
+            defer router.deinit();
+            try router.observeClosed(shard_id, w2.currentClosedTs());
+
+            const handles = [_]hlc_query_types.ShardHandle{w2.shardHandle()};
+            const senv = hlc_query_types.ExecutionEnv{ .router = &router, .meta = &meta, .local_shards = &handles };
+
+            // 2a. Dense HNSW (scalar8)
+            var r_dense = try hlc_query.executeSearch(a, senv, .{
+                .kinds = &.{"vdoc"},
+                .mode = .nrt,
+                .query = .match_all,
+                .vector = .{ .field = "emb", .scoring = .{ .nearest = .{ .dense = &.{ 1.0, 0.0, 0.0, 0.0 } } } },
+                .limit = 5,
+            });
+            defer r_dense.deinit();
+            try std.testing.expect(r_dense.hits.len >= 1);
+            try std.testing.expectEqualStrings("v-0", r_dense.hits[0].key);
+
+            // 2b. Dense HNSW (binary)
+            var r_bin = try hlc_query.executeSearch(a, senv, .{
+                .kinds = &.{"vdoc"},
+                .mode = .nrt,
+                .query = .match_all,
+                .vector = .{ .field = "emb_bin", .scoring = .{ .nearest = .{ .dense = &.{ 1.0, 1.0, 1.0, 1.0 } } } },
+                .limit = 5,
+            });
+            defer r_bin.deinit();
+            try std.testing.expect(r_bin.hits.len >= 1);
+            try std.testing.expectEqualStrings("v-0", r_bin.hits[0].key);
+
+            // 2c. Sparse IDF
+            var r_sparse = try hlc_query.executeSearch(a, senv, .{
+                .kinds = &.{"vdoc"},
+                .mode = .nrt,
+                .query = .match_all,
+                .vector = .{ .field = "sp", .scoring = .{ .nearest = .{ .sparse = .{ .indices = &.{1}, .values = &.{1.0} } } } },
+                .limit = 5,
+            });
+            defer r_sparse.deinit();
+            try std.testing.expect(r_sparse.hits.len >= 1);
+            try std.testing.expectEqualStrings("v-0", r_sparse.hits[0].key);
+
+            // 2d. MUVERA multi_dense + MaxSim exact rescore
+            var r_muvera = try hlc_query.executeSearch(a, senv, .{
+                .kinds = &.{"vdoc"},
+                .mode = .nrt,
+                .query = .match_all,
+                .vector = .{ .field = "colbert", .scoring = .{ .nearest = .{ .multi_dense = .{ .rows = 2, .values = &.{ 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0 } } } } },
+                .limit = 5,
+            });
+            defer r_muvera.deinit();
+            try std.testing.expect(r_muvera.hits.len >= 1);
+            try std.testing.expectEqualStrings("v-0", r_muvera.hits[0].key);
+            for (r_muvera.hits) |h| try std.testing.expect(!std.mem.eql(u8, h.key, "v-2"));
+
+            // 2e. Hybrid RRF (lexical + MUVERA multi_dense) + COW patched numeric filter (`rank=9999`) + COW `.strcol` sort (`tag`)
+            var r_hybrid = try hlc_query.executeSearch(a, senv, .{
+                .kinds = &.{"vdoc"},
+                .mode = .nrt,
+                .query = .{ .plan = .{ .nodes = &.{.{ .numeric_range = .{
+                    .field = "rank",
+                    .min = .{ .u64 = 9999 },
+                    .max = .{ .u64 = 9999 },
+                } }}, .root = 0 } },
+                .analytics = .{
+                    .fields = &.{.{ .name = "tag", .kind = .string }},
+                    .order = &.{.{ .key = .{ .value = .{ .field = 0 } }, .desc = true }},
+                },
+                .window = .{
+                    .branches = &.{
+                        .{ .source = .{ .lexical = .{ .nodes = &.{.{ .term = .{ .field = "title", .value = "muvera" } }}, .root = 0 } }, .size = 5 },
+                        .{ .source = .{ .vector = .{ .field = "colbert", .scoring = .{ .nearest = .{ .multi_dense = .{ .rows = 1, .values = &.{ 1.0, 0.0, 0.0, 0.0 } } } } } }, .size = 5 },
+                    },
+                    .fusion = .{ .rrf = 60.0 },
+                    .size = 5,
+                },
+                .limit = 5,
+            });
+            defer r_hybrid.deinit();
+            try std.testing.expectEqual(@as(usize, 1), r_hybrid.hits.len);
+            try std.testing.expectEqualStrings("v-0", r_hybrid.hits[0].key);
+
+            try std.testing.expectEqual(@as(usize, 0), enc.mapped_anon_bytes.load(.acquire));
+            try std.testing.expect(enc.cache_hits.load(.monotonic) > 0);
+        }
+    }
+}
+
 test "ZS-355 ShardWorker create-delete churn bounds ShardState RAM, shard.ckpt, and derived LSM .entities/.sources/.reverse disk" {
     const a = std.testing.allocator;
     const io = std.testing.io;

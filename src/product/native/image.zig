@@ -239,7 +239,7 @@ pub const Image = struct {
         const limit: usize = @min(schema.user_fields, native.numFields());
         for (0..limit) |fid| {
             const def = native.field(@intCast(fid));
-            if (def.type == .vector and def.vector_kind == .dense) return true;
+            if (def.type == .vector and (def.vector_kind == .dense or (def.vector_kind == .multi_dense and def.vector_index.algorithm != .flat))) return true;
         }
         return false;
     }

@@ -76,7 +76,7 @@ Burnish is designed for live entity graphs where full-text search, vectors, and 
 
 - **Single native Zig binary**: Runs as one node for local development or a Multi-Raft cluster for high availability.
 - **Cross-shard dynamic relations**: Fixed-hop `DenseReverse CSR` joins, `OR(BM25, relation)`, relation score reductions, 1-RTT recursive `include`, and automatic reconnection when a deleted target is recreated under the same key.
-- **Unified search and lightweight partial updates**: Global BM25, dense HNSW (`FP32` / `scalar8` / `binary`), sparse WAND, hybrid RRF, atomic numeric `PATCH inc`, and Wimble copy-on-write `ValueImage` column-only `PATCH` without re-tokenizing text or rebuilding HNSW graphs.
+- **Unified search and lightweight partial updates**: Global BM25, dense HNSW (`FP32` / `scalar8` / `binary`), sparse WAND, MUVERA multi-vector (`multi_dense`) with exact MaxSim rescoring, hybrid RRF, atomic numeric `PATCH inc`, and Wimble copy-on-write `ValueImage` column-only `PATCH` without re-tokenizing text or rebuilding HNSW graphs.
 - **In-engine plugins**: C ABI v1 query/reranker plugins and C ABI v1 external multilingual tokenizer plugins.
 
 Areas deliberately left out of scope:
@@ -200,10 +200,10 @@ curl -sS -X POST http://127.0.0.1:8080/v1/search \
 
 ---
 
-## Current boundaries (`v0.2.5`)
+## Current boundaries (`v0.3.0`)
 
 - **Pre-1.0 formats and APIs**: On-disk formats (`BRWAL`, `BRBODY`, `BRIMAGE`, `BRCSR`), wire frames, and HTTP/DSL specs may change before `v1.0.0`.
-- **Memory-resident graph structures and join budgets**: Active HNSW vector graphs and reverse relation CSR indices stay in RAM for millisecond latency (100M+ disk-only vector graphs are outside the current scope), and single-hop supernode fanouts above the configured SIP/work budget (`max_sip_keys = 1_000_000`) fail closed with `QueryTooComplex`. Under `BREAT002` at-rest encryption, `BodyStore`, `WAL`, `BRBLK003` maps, and all non-vector Wimble segment, column, COW overlay, spatial, and filter-index files stream through the bounded 64 KiB AEAD chunk cache with zero anonymous mappings; RAM-resident vector/HNSW structures remain bounded by node memory and `max_anon_map_bytes`.
+- **Memory-resident relation graphs and join budgets**: Active reverse relation CSR indices stay in RAM for millisecond latency, and single-hop supernode fanouts above the configured SIP/work budget (`max_sip_keys = 1_000_000`) fail closed with `QueryTooComplex`. Under `BREAT002` at-rest encryption, `BodyStore`, `WAL`, `BRBLK003` maps, and all Wimble segment, column, COW overlay, spatial, filter-index, and vector files (`.vector`, `.hnsw`, `.vextra` — dense HNSW, quantized, sparse, and MUVERA multi-vector) stream through the bounded 64 KiB AEAD chunk cache with zero anonymous mappings (`max_anon_map_bytes = 1` verified). Plaintext vector fields also support opt-in `vector_index.on_disk = true` block paging, while 100M+ pure disk-resident ANN graphs remain outside the current scope.
 - **Native plugin trust boundary**: C ABI query/reranker and tokenizer plugins run in-process (`dlopen`) for sub-millisecond hot-path overhead; load only operator-trusted binaries (see [`SECURITY.md`](SECURITY.md)).
 - **Large-scale field validation**: Single-node, loopback multi-node, deterministic Raft simulation (`test-raft-dst`), and Wikipedia/relational/vector benchmarks are tested regularly (see [`docs/benchmarks.md`](docs/benchmarks.md)), while large physical LAN clusters still need more field validation.
 - **Build requirements**: Targets **Zig `0.17.1`** ([`mise.toml`](mise.toml)) and **OpenSSL 3**.

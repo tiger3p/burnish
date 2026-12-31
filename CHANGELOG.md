@@ -2,6 +2,14 @@
 
 All notable changes to Burnish are documented in this file.
 
+## [0.3.0] - 2026-12-31
+
+Synchronized release of **Burnish** (`v0.3.0`) with [Wimble](https://github.com/tiger3p/wimble) (`v0.3.0`).
+
+### Added
+- **Zero-`MAP_ANONYMOUS` encrypted storage across all vector formats (`ZS-508`)**: Consumes Wimble `v0.3.0` block-paged `.vector`, `.hnsw`, and `.vextra` readers so `BREAT002` encrypted shards (`XChaCha20-Poly1305` and `AES-256-GCM`) index, patch, delete, merge, checkpoint, cold-restart, and search dense HNSW (`scalar8` / `binary`), sparse IDF, and MUVERA `multi_dense` collections with `0` bytes of anonymous `mmap` (`max_anon_map_bytes = 1` verified). Plaintext collections can also opt into `vector_index.on_disk = true` block paging per vector field.
+- **MUVERA (`multi_dense`) multi-vector indexing & hybrid search**: Exposes Wimble `v0.3.0` `vector_index.algorithm = "muvera"` (deterministic Fixed-Dimensional Encoding + single-vector HNSW + exact SIMD MaxSim rescoring, including single-pass chunked rescoring on paged files) across HTTP/JSON collections, Meta-Raft schema replication, 4:1 geometric LSM graph compaction, and `burnish` CLI (`vector`, `hybrid`, `--field ...on_disk,quant=...`).
+
 ## [0.2.5] - 2026-12-30
 
 ### Fixed

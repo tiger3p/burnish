@@ -76,7 +76,7 @@ Burnish는 전문 검색, 벡터, 동적 엔티티 관계가 쓰기와 동시에
 
 - **단일 네이티브 Zig 바이너리**: 개발용 단일 노드부터 고가용성 Multi-Raft 클러스터까지 같은 바이너리로 실행합니다.
 - **샤드 경계를 넘는 동적 관계**: 고정 홉 `DenseReverse CSR` 조인, `OR(BM25, relation)`, 관계 스코어 축약, 1-RTT 재귀 `include`, 타깃 삭제 후 재생성 자동 재연결을 지원합니다.
-- **통합 검색과 경량 부분 갱신**: 전역 BM25, Dense HNSW(`FP32` / `scalar8` / `binary`), Sparse WAND, 하이브리드 RRF, 원자적 숫자 `PATCH inc`, 그리고 본문 재토큰화나 HNSW 재구축 없는 Wimble COW `ValueImage` 컬럼 전용 `PATCH`를 제공합니다.
+- **통합 검색과 경량 부분 갱신**: 전역 BM25, Dense HNSW(`FP32` / `scalar8` / `binary`), Sparse WAND, MUVERA 멀티벡터(`multi_dense`, 정확한 MaxSim 리스코어링 포함), 하이브리드 RRF, 원자적 숫자 `PATCH inc`, 그리고 본문 재토큰화나 HNSW 재구축 없는 Wimble COW `ValueImage` 컬럼 전용 `PATCH`를 제공합니다.
 - **인-엔진 확장성**: C ABI v1 리랭커/쿼리 플러그인과 C ABI v1 외부 다국어 토크나이저 플러그인을 지원합니다.
 
 의도적으로 다루지 않는 영역:
@@ -200,10 +200,10 @@ curl -sS -X POST http://127.0.0.1:8080/v1/search \
 
 ---
 
-## 현재 범위와 한계 (`v0.2.5`)
+## 현재 범위와 한계 (`v0.3.0`)
 
 - **포맷·API 변경 가능성**: `v1.0.0` 전까지는 온디스크 포맷(`BRWAL`, `BRBODY`, `BRIMAGE`, `BRCSR`), 와이어 프레임, HTTP/DSL 스펙이 바뀔 수 있습니다.
-- **메모리 상주 그래프와 조인 예산 경계**: 밀리초 단위 지연을 위해 활성 HNSW 벡터 그래프와 역방향 관계 CSR 인덱스는 RAM 상주형으로 동작하며(1억 건 이상 순수 온디스크 벡터 그래프는 현재 비대상), 단일 홉 100만 키(`max_sip_keys`)를 넘는 슈퍼노드 팬아웃은 예산 가드(`QueryTooComplex`)로 Fail-closed 처리됩니다. `BREAT002` 저장 암호화 모드에서는 `BodyStore`, `WAL`, `BRBLK003` 맵과 모든 비벡터 Wimble 세그먼트·컬럼·COW 오버레이·공간·필터 인덱스 파일이 익명 `mmap` 0바이트로 유한 64 KiB AEAD 청크 캐시를 통해 페이징되며, RAM 상주형 벡터/HNSW 구조만 노드 메모리와 `max_anon_map_bytes` 예산의 제약을 받습니다.
+- **메모리 상주 관계 그래프와 조인 예산 경계**: 밀리초 단위 지연을 위해 활성 역방향 관계 CSR 인덱스는 RAM 상주형으로 동작하며, 단일 홉 100만 키(`max_sip_keys`)를 넘는 슈퍼노드 팬아웃은 예산 가드(`QueryTooComplex`)로 Fail-closed 처리됩니다. `BREAT002` 저장 암호화 모드에서는 `BodyStore`, `WAL`, `BRBLK003` 맵과 모든 Wimble 세그먼트·컬럼·COW 오버레이·공간·필터 인덱스·벡터 파일(`.vector`, `.hnsw`, `.vextra` — Dense HNSW, 양자화, Sparse, MUVERA 멀티벡터 포함)이 익명 `mmap` 0바이트(`max_anon_map_bytes = 1` 검증)로 유한 64 KiB AEAD 청크 캐시를 통해 페이징됩니다. 평문 벡터 필드도 `vector_index.on_disk = true`로 온디스크 블록 페이징을 선택할 수 있으며, 1억 건 이상 순수 디스크 전용 ANN 그래프는 현재 비대상입니다.
 - **네이티브 플러그인 신뢰 경계**: C ABI 쿼리/리랭커·토크나이저 플러그인은 핫패스 성능을 위해 인-프로세스(`dlopen`)로 실행됩니다. 운영자가 검증한 신뢰 바이너리만 로드해야 합니다([`SECURITY.md`](SECURITY.md) 참고).
 - **대규모 실전 검증**: 단일 노드, 루프백 다노드, 결정론적 Raft 시뮬레이션(`test-raft-dst`), 위키·관계·벡터 벤치마크는 지속적으로 검증하고 있지만([`docs/benchmarks.ko.md`](docs/benchmarks.ko.md)), 물리적으로 분리된 대규모 LAN 클러스터는 현장 경험이 더 필요합니다.
 - **빌드 요구사항**: **Zig `0.17.1`**([`mise.toml`](mise.toml))과 **OpenSSL 3**가 필요합니다.

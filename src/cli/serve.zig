@@ -1478,6 +1478,34 @@ test "ZS-350 in-process direct HTTP serves healthz, collection, doc put, vector 
     try std.testing.expect(std.mem.indexOf(u8, r_search, "200 OK") != null);
     try std.testing.expect(std.mem.indexOf(u8, r_search, "\"k2\"") != null);
 
+    // ZS-508: HTTP JSON collection with MUVERA multi_dense + opt-in plaintext on_disk vector paging
+    const r_mv_col = try httpReq(a, io, gw.address(), "PUT", "/v1/collections/colbert_docs",
+        \\{"shards":1,"fields":[{"name":"title","type":"text"},{"name":"colbert","type":"vector","vector_kind":"multi_dense","dimensions":4,"metric":"cosine","vector_index":{"algorithm":"muvera","quantization":"scalar8","on_disk":true,"hnsw":{"m":4,"ef_construction":16},"muvera":{"num_repetitions":2,"simhash_projections":2,"projection_dimensions":4}}}]}
+    );
+    defer a.free(r_mv_col);
+    try std.testing.expect(std.mem.indexOf(u8, r_mv_col, "201 Created") != null or std.mem.indexOf(u8, r_mv_col, "200 OK") != null);
+
+    const r_mv_p1 = try httpReq(a, io, gw.address(), "PUT", "/v1/entities/colbert_docs/m1",
+        \\{"fields":{"title":"muvera anchor","colbert":[[1,0,0,0],[0,0,1,0]]}}
+    );
+    defer a.free(r_mv_p1);
+    try std.testing.expect(std.mem.indexOf(u8, r_mv_p1, "200 OK") != null);
+
+    const r_mv_p2 = try httpReq(a, io, gw.address(), "PUT", "/v1/entities/colbert_docs/m2",
+        \\{"fields":{"title":"muvera other","colbert":[[0,1,0,0],[0,0,0,1]]}}
+    );
+    defer a.free(r_mv_p2);
+    try std.testing.expect(std.mem.indexOf(u8, r_mv_p2, "200 OK") != null);
+
+    const r_mv_search = try httpReq(a, io, gw.address(), "POST", "/v1/search",
+        \\{"kinds":["colbert_docs"],"mode":"fresh","retrieve":{"vector":{"field":"colbert","nearest":{"multi_dense":{"rows":2,"values":[1,0,0,0,0,0,1,0]}}}},"limit":2}
+    );
+    defer a.free(r_mv_search);
+    try std.testing.expect(std.mem.indexOf(u8, r_mv_search, "200 OK") != null);
+    const pos_m1 = std.mem.indexOf(u8, r_mv_search, "\"m1\"") orelse return error.TestUnexpectedResult;
+    const pos_m2 = std.mem.indexOf(u8, r_mv_search, "\"m2\"") orelse return error.TestUnexpectedResult;
+    try std.testing.expect(pos_m1 < pos_m2);
+
     const r_404 = try httpReq(a, io, gw.address(), "POST", "/v1/search",
         \\{"kinds":["no_such_kind"],"query":{"match_all":{}},"limit":5}
     );
