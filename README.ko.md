@@ -200,7 +200,7 @@ curl -sS -X POST http://127.0.0.1:8080/v1/search \
 
 ---
 
-## 현재 범위와 한계 (`v0.3.0`)
+## 현재 범위와 한계 (`v0.3.1`)
 
 - **포맷·API 변경 가능성**: `v1.0.0` 전까지는 온디스크 포맷(`BRWAL`, `BRBODY`, `BRIMAGE`, `BRCSR`), 와이어 프레임, HTTP/DSL 스펙이 바뀔 수 있습니다.
 - **메모리 상주 관계 그래프와 조인 예산 경계**: 밀리초 단위 지연을 위해 활성 역방향 관계 CSR 인덱스는 RAM 상주형으로 동작하며, 단일 홉 100만 키(`max_sip_keys`)를 넘는 슈퍼노드 팬아웃은 예산 가드(`QueryTooComplex`)로 Fail-closed 처리됩니다. `BREAT002` 저장 암호화 모드에서는 `BodyStore`, `WAL`, `BRBLK003` 맵과 모든 Wimble 세그먼트·컬럼·COW 오버레이·공간·필터 인덱스·벡터 파일(`.vector`, `.hnsw`, `.vextra` — Dense HNSW, 양자화, Sparse, MUVERA 멀티벡터 포함)이 익명 `mmap` 0바이트(`max_anon_map_bytes = 1` 검증)로 유한 64 KiB AEAD 청크 캐시를 통해 페이징됩니다. 평문 벡터 필드도 `vector_index.on_disk = true`로 온디스크 블록 페이징을 선택할 수 있으며, 1억 건 이상 순수 디스크 전용 ANN 그래프는 현재 비대상입니다.

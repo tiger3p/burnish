@@ -200,7 +200,7 @@ curl -sS -X POST http://127.0.0.1:8080/v1/search \
 
 ---
 
-## Current boundaries (`v0.3.0`)
+## Current boundaries (`v0.3.1`)
 
 - **Pre-1.0 formats and APIs**: On-disk formats (`BRWAL`, `BRBODY`, `BRIMAGE`, `BRCSR`), wire frames, and HTTP/DSL specs may change before `v1.0.0`.
 - **Memory-resident relation graphs and join budgets**: Active reverse relation CSR indices stay in RAM for millisecond latency, and single-hop supernode fanouts above the configured SIP/work budget (`max_sip_keys = 1_000_000`) fail closed with `QueryTooComplex`. Under `BREAT002` at-rest encryption, `BodyStore`, `WAL`, `BRBLK003` maps, and all Wimble segment, column, COW overlay, spatial, filter-index, and vector files (`.vector`, `.hnsw`, `.vextra` — dense HNSW, quantized, sparse, and MUVERA multi-vector) stream through the bounded 64 KiB AEAD chunk cache with zero anonymous mappings (`max_anon_map_bytes = 1` verified). Plaintext vector fields also support opt-in `vector_index.on_disk = true` block paging, while 100M+ pure disk-resident ANN graphs remain outside the current scope.

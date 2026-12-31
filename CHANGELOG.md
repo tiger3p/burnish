@@ -2,6 +2,13 @@
 
 All notable changes to Burnish are documented in this file.
 
+## [0.3.1] - 2026-12-31
+
+Synchronized patch release of **Burnish** (`v0.3.1`) with [Wimble](https://github.com/tiger3p/wimble) (`v0.3.1`).
+
+### Changed
+- **4×4 register-tiled SIMD MaxSim rescoring (`ZS-509`)**: Upgrades the bundled Wimble kernel to `v0.3.1`, unifying plaintext (`mmap`) and `BREAT002` encrypted (`paged_blocks`) multi-vector MaxSim rescoring onto a single pure-Zig tiled SIMD path with precomputed per-row inverse cosine norms, canonical `f64` overflow/underflow/corruption fail-closed guards, and atomic per-document work-budget accounting (~4.7× faster per-document ColBERT MaxSim rescoring on Apple Silicon).
+
 ## [0.3.0] - 2026-12-31
 
 Synchronized release of **Burnish** (`v0.3.0`) with [Wimble](https://github.com/tiger3p/wimble) (`v0.3.0`).
