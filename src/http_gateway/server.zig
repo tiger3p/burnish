@@ -14,6 +14,7 @@
 //!   non-blocking ring-buffered JSONL access logging, and `/v1/admin/{schema,layout,membership,owner}`.
 const std = @import("std");
 const builtin = @import("builtin");
+const build_info = @import("build_info");
 const A = std.mem.Allocator;
 const sdk = @import("sdk_client.zig").sdk;
 const wire = sdk.protocol;
@@ -1827,7 +1828,10 @@ pub const Gateway = struct {
             .healthz => {
                 _ = self.status_requests.fetchAdd(1, .monotonic);
                 const ready = !self.stopping.load(.acquire) and self.checkUpstreamReady(principal.upstream_client);
-                const out_body = try self.allocator.dupe(u8, if (ready) "{\"ready\":true}\n" else "{\"ready\":false}\n");
+                const out_body = try self.allocator.dupe(
+                    u8,
+                    if (ready) "{\"ready\":true,\"version\":\"" ++ build_info.version ++ "\"}\n" else "{\"ready\":false,\"version\":\"" ++ build_info.version ++ "\"}\n",
+                );
                 return .{ .status = if (ready) 200 else 503, .body = out_body, .is_head = is_head };
             },
             .metrics => {

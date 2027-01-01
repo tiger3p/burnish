@@ -5,7 +5,8 @@ const std = @import("std");
 /// Executable facts, shared by the CLI and native evaluation embedding.
 pub fn writeBuildInfo(out: *std.Io.Writer) !void {
     const builtin = @import("builtin");
-    try std.json.Stringify.value(.{ .optimize = @tagName(builtin.mode), .zig_version = builtin.zig_version_string, .arch = @tagName(builtin.target.cpu.arch) }, .{}, out);
+    const build_info = @import("build_info");
+    try std.json.Stringify.value(.{ .version = build_info.version, .optimize = @tagName(builtin.mode), .zig_version = builtin.zig_version_string, .arch = @tagName(builtin.target.cpu.arch) }, .{}, out);
     try out.writeByte('\n');
 }
 

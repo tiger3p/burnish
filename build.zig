@@ -67,6 +67,10 @@ pub fn build(b: *std.Build) void {
     const wimble_mod = wimble_dep.module("wimble");
     const wimble_kernel_mod = wimble_dep.module("wimble_kernel");
 
+    const build_info_opts = b.addOptions();
+    build_info_opts.addOption([]const u8, "version", @import("build.zig.zon").version);
+    const build_info_mod = build_info_opts.createModule();
+
     const client_module = b.addModule("burnish_client", .{ .root_source_file = b.path("src/client.zig"), .target = target, .optimize = optimize, .link_libc = true, .pic = linux_pic, .strip = strip_opt });
     linkOpenSsl(client_module);
 
@@ -78,7 +82,10 @@ pub fn build(b: *std.Build) void {
         .link_libc = true,
         .pic = linux_pic,
         .strip = strip_opt,
-        .imports = &.{.{ .name = "burnish_client", .module = client_module }},
+        .imports = &.{
+            .{ .name = "burnish_client", .module = client_module },
+            .{ .name = "build_info", .module = build_info_mod },
+        },
     });
     const heap_tune_module = b.createModule(.{
         .root_source_file = b.path("src/runtime/heap_tune.zig"),
@@ -116,7 +123,10 @@ pub fn build(b: *std.Build) void {
             .optimize = optimize,
             .link_libc = true,
             .pic = linux_pic,
-            .imports = &.{.{ .name = "burnish_client", .module = client_module }},
+            .imports = &.{
+                .{ .name = "burnish_client", .module = client_module },
+                .{ .name = "build_info", .module = build_info_mod },
+            },
         }),
     });
     const run_http_gateway_tests = b.addRunArtifact(http_gateway_tests);
@@ -248,11 +258,13 @@ pub fn build(b: *std.Build) void {
         }),
     });
     exe.root_module.addImport("burnish_client", exe.root_module);
+    exe.root_module.addImport("build_info", build_info_mod);
     exe.root_module.addImport("wimble", wimble_mod);
     exe.root_module.addImport("wimble_kernel", wimble_kernel_mod);
     linkProductRuntimeDeps(b, exe.root_module, target, zstd_lib, true);
     const host_module = b.createModule(.{ .root_source_file = b.path("src/main.zig"), .target = target, .optimize = optimize, .link_libc = true, .pic = linux_pic });
     host_module.addImport("burnish_client", host_module);
+    host_module.addImport("build_info", build_info_mod);
     host_module.addImport("wimble", wimble_mod);
     host_module.addImport("wimble_kernel", wimble_kernel_mod);
     linkProductRuntimeDeps(b, host_module, target, zstd_lib, false);
@@ -343,6 +355,7 @@ pub fn build(b: *std.Build) void {
         }),
     });
     product_unit_tests.root_module.addImport("burnish_client", product_unit_tests.root_module);
+    product_unit_tests.root_module.addImport("build_info", build_info_mod);
     product_unit_tests.root_module.addImport("wimble", wimble_mod);
     product_unit_tests.root_module.addImport("wimble_kernel", wimble_kernel_mod);
     linkProductRuntimeDeps(b, product_unit_tests.root_module, target, zstd_lib, true);
@@ -360,6 +373,7 @@ pub fn build(b: *std.Build) void {
         }),
     });
     product_e2e_tests.root_module.addImport("burnish_client", product_e2e_tests.root_module);
+    product_e2e_tests.root_module.addImport("build_info", build_info_mod);
     product_e2e_tests.root_module.addImport("wimble", wimble_mod);
     product_e2e_tests.root_module.addImport("wimble_kernel", wimble_kernel_mod);
     linkProductRuntimeDeps(b, product_e2e_tests.root_module, target, zstd_lib, true);
@@ -410,6 +424,7 @@ pub fn build(b: *std.Build) void {
         .pic = linux_pic,
     });
     product_module.addImport("burnish_client", product_module);
+    product_module.addImport("build_info", build_info_mod);
     product_module.addImport("wimble", wimble_mod);
     product_module.addImport("wimble_kernel", wimble_kernel_mod);
     linkProductRuntimeDeps(b, product_module, target, zstd_lib, true);

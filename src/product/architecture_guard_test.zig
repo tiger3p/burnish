@@ -179,6 +179,7 @@ fn scanGatewayTreeForForbiddenImports(a: std.mem.Allocator, io: std.Io, dir: std
                                 const imp = slice[1 .. slice.len - 1];
                                 const ok_named = std.mem.eql(u8, imp, "std") or
                                     std.mem.eql(u8, imp, "builtin") or
+                                    std.mem.eql(u8, imp, "build_info") or
                                     std.mem.eql(u8, imp, "burnish_client") or
                                     std.mem.eql(u8, imp, "http_gateway") or
                                     std.mem.eql(u8, imp, "heap_tune");

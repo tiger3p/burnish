@@ -74,6 +74,22 @@ const ConsoleShell: React.FC = () => {
   const [colFilterOpen, setColFilterOpen] = useState(false);
   const [colFilter, setColFilter] = useState('');
   const [externalDsl, setExternalDsl] = useState<ExternalDslPayload | null>(null);
+  const [serverVersion, setServerVersion] = useState<string | null>(null);
+
+  useEffect(() => {
+    let cancelled = false;
+    fetch('/healthz')
+      .then((res) => res.json())
+      .then((data: { version?: unknown }) => {
+        if (!cancelled && typeof data.version === 'string' && data.version.length > 0) {
+          setServerVersion(data.version);
+        }
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   useEffect(() => {
     const onHash = () => setRoute(parseHashRoute(window.location.hash));
@@ -338,7 +354,7 @@ const ConsoleShell: React.FC = () => {
       <aside className="sidebar">
         <div className="sidebar-brand">
           <BurnishLockup theme={theme} height={24} />
-          <span className="brand-tag">v0.1</span>
+          {serverVersion && <span className="brand-tag">v{serverVersion}</span>}
         </div>
 
         <nav className="sidebar-nav" aria-label="Primary navigation">
