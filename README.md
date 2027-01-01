@@ -14,9 +14,9 @@
 
 **Burnish** is a distributed Multi-Raft search, vector, and multi-hop relational join engine written in Zig, built on the pure-Zig [**Wimble**](https://github.com/tiger3p/wimble) search kernel.
 
-It lets you query full-text, dense and sparse vectors, and cross-shard entity relations at a single HLC snapshot, with in-engine reranker plugins, 1-RTT related-entity hydration, and a built-in Admin Console in one native binary.
+It lets you query full-text, dense/sparse/multi-vector embeddings, and cross-shard entity relations at a single HLC snapshot, with in-engine reranker plugins, 1-RTT related-entity hydration, and a built-in React Admin Console & Query Playground in one native binary.
 
-*(If you only need an embedded single-shard Zig library without a server, [Wimble](https://github.com/tiger3p/wimble) is available on its own.)*
+*(If you only need a single-shard embedded search engine without a server—usable from Python, CLI, MCP, C, or Zig—[Wimble](https://github.com/tiger3p/wimble) is available on its own.)*
 
 ---
 
@@ -70,13 +70,31 @@ When Alice's group membership changes, a single `PATCH /v1/entities/user/alice` 
 
 ---
 
+## Benchmarks (summary)
+
+Measured on **Burnish `v0.3.1`** (`ReleaseFast`, Apple M1 16 GiB, local NVMe, `st_blocks` real disk usage, symmetric live/post-restart RSS, independent oracle verified).
+
+| Workload | Burnish `v0.3.1` | Reference engine |
+| --- | ---: | ---: |
+| 3-hop RAG ACL cross-shard join (`rag_acl_3hop`, 4 shards, `c1 p50`) | **984 us** (`2,807 QPS`) | ES 9.5.6 App Semijoin `2,233 us` · ES Denorm `572 us` |
+| Dynamic hub update / ACL revocation (no re-indexing) | **6.53 ms / 10.04 ms** (`1` write, `0` re-indexed) | ES Denorm `756.6 ms` (`12,337` re-indexed) / `99.5 ms` (`500`) |
+| HTTP full-text search (`term_med_science`, 127K Wikipedia, 4 shards) | **421 us / 7,837 QPS** | ES 9.5.6 `740 us / 5,261 QPS` |
+| Post-ingest RSS (`batch_4s`, 127K Wikipedia, 1.75 GB raw) | **469 MiB** | ES 9.5.6 `2,322 MiB` |
+| Dense vector INT8 (`25K × 768d`, `ef=64` / `sel_50` filtered R@10) | **414 us** · R@10 `1.000` · `sel_50` **`0.974`** (RSS `233 / 126 MiB`) | Qdrant 1.21.0 `288 us` · `0.995` · `sel_50` `0.835` (`497 / 370 MiB`) |
+| Aggregations (`terms_med_card` / `date_histogram_month`, 100K docs) | **824 us / 554 us** | ES 9.5.6 `5,800 us / 1,505 us` |
+| 3-node `RF=3` `SIGKILL` WAL replay / leader failover | **444 ms** (0 loss, incl. boot) / **14.8 ms** write resume | — |
+
+**Where Burnish trails**: Static denormalized single-index reads (`rag_acl_3hop` `572 us`) and colocated Parent-Child trees (ES), concurrent bulk-ingest search tail `p99` (`162 ms` vs ES `39.5 ms`), and unfiltered vector build & single-query latency (Qdrant `6.8–7.4 s` / `288–368 us`). Full tables, schema notes, and unmeasured ranges are in [`docs/benchmarks.md`](docs/benchmarks.md).
+
+---
+
 ## What Burnish focuses on
 
 Burnish is designed for live entity graphs where full-text search, vectors, and relational filters change concurrently:
 
-- **Single native Zig binary**: Runs as one node for local development or a Multi-Raft cluster for high availability.
+- **Single native Zig binary**: Runs as one node for local development or a Multi-Raft cluster for high availability, with an embedded React Admin Console and Query Playground included out of the box.
 - **Cross-shard dynamic relations**: Fixed-hop `DenseReverse CSR` joins, `OR(BM25, relation)`, relation score reductions, 1-RTT recursive `include`, and automatic reconnection when a deleted target is recreated under the same key.
-- **Unified search and lightweight partial updates**: Global BM25, dense HNSW (`FP32` / `scalar8` / `binary`), sparse WAND, MUVERA multi-vector (`multi_dense`) with exact MaxSim rescoring, hybrid RRF, atomic numeric `PATCH inc`, and Wimble copy-on-write `ValueImage` column-only `PATCH` without re-tokenizing text or rebuilding HNSW graphs.
+- **Unified search and lightweight partial updates**: Global BM25, dense HNSW (`FP32` / `scalar8` / `binary`), sparse WAND, MUVERA multi-vector (`multi_dense`) with exact SIMD MaxSim rescoring, hybrid RRF, atomic numeric `PATCH inc`, and Wimble copy-on-write `ValueImage` column-only `PATCH` without re-tokenizing text or rebuilding HNSW graphs.
 - **In-engine plugins**: C ABI v1 query/reranker plugins and C ABI v1 external multilingual tokenizer plugins.
 
 Areas deliberately left out of scope:
@@ -131,25 +149,40 @@ docker run --rm -p 8080:8080 \
 pip install burnish-client
 ```
 
-See [`bindings/python/README.md`](bindings/python/README.md) for `Client.from_client_json("burnish-data")` usage.
-
 **MCP server (`burnish-mcp` for Claude / Cursor):**
 
 ```sh
 npx -y burnish-mcp
 ```
 
-See [`tools/mcp/README.md`](tools/mcp/README.md) for client configuration.
+`burnish up` initializes `./burnish-data` (internal ECDSA P-256 TLS certificates and `client.json` for the native TLS SDK/cluster port `127.0.0.1:9000`, plus `burnish.yaml`) and starts the node, bundled `bmo-ko` tokenizer plugin, local REST API, and built-in React **Admin Console & Query Playground** at **`http://127.0.0.1:8080/`** (`admin` / `ChangeMe!2026`; pass `--no-auth` for open local HTTP testing). The embedded console includes a collection/schema browser, interactive JSON Query Playground, cluster health view, and IAM management:
 
-`burnish up` initializes `./burnish-data` (internal ECDSA P-256 TLS certificates, `burnish.yaml`, and a ready-to-use native SDK `client.json`) and starts the node, REST API, bundled `bmo-ko` tokenizer plugin, and Admin Console at **`http://127.0.0.1:8080/`** (`admin` / `ChangeMe!2026`; pass `--no-auth` for open local HTTP testing).
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/console-playground-dark.png">
+    <source media="(prefers-color-scheme: light)" srcset="assets/console-playground-light.png">
+    <img alt="Burnish built-in Admin Console and Query Playground running a 3-hop RAG ACL hybrid query" src="assets/console-playground-light.png" width="100%">
+  </picture>
+</p>
 
-### 2. 3-node Multi-Raft cluster
+### 2. Connect from Python (`burnish-client`)
 
-```sh
-BURNISH_ADMIN_PASSWORD='ChangeMe!2026' docker compose up -d --build
+After `burnish up`, connect directly over the native TLS protocol using the generated `./burnish-data/client.json` (see [`bindings/python/README.md`](bindings/python/README.md)):
+
+```python
+from burnish_client import Client
+
+with Client.from_client_json("burnish-data") as client:
+    client.put("notes", "n1", {"fields": {"title": "Distributed Multi-Raft search in Zig"}})
+    doc = client.get_entity("notes", "n1")
+    hits = client.search({
+        "kinds": ["notes"],
+        "retrieve": {"lexical": {"match": {"field": "title", "text": "zig"}}},
+        "mode": "fresh",
+    })
 ```
 
-### 3. Create a collection, write, increment, and search
+### 3. Or use REST (`curl`) — create a collection, write, increment, and search
 
 ```sh
 # Login and grab a bearer token
@@ -187,6 +220,12 @@ curl -sS -X POST http://127.0.0.1:8080/v1/search \
   -d '{"kinds":["articles"],"query":{"match":{"field":"title","text":"zig"}},"source":true}'
 ```
 
+### 4. 3-node Multi-Raft cluster
+
+```sh
+BURNISH_ADMIN_PASSWORD='ChangeMe!2026' docker compose up -d --build
+```
+
 ---
 
 ## Clients, plugins, and deployment
@@ -194,7 +233,7 @@ curl -sS -X POST http://127.0.0.1:8080/v1/search \
 | Category | Included in this repository |
 | --- | --- |
 | **Client SDKs and bindings** | Native TLS Zig SDK (`src/client.zig`), C ABI (`libburnish_client`, [`include/burnish_client.h`](include/burnish_client.h)), [Python](bindings/python/), [TypeScript](bindings/typescript/) |
-| **Gateways and tooling** | Standalone REST/JSON gateway (`burnish-http`), embedded React/TS Admin Console (`ui/`), MCP server ([`tools/mcp/`](tools/mcp/)) |
+| **Gateways and tooling** | Standalone REST/JSON gateway (`burnish-http`), embedded React/TS Admin Console & Query Playground (`ui/`), MCP server ([`tools/mcp/`](tools/mcp/)) |
 | **Plugin ABIs** | In-engine C ABI v1 query/reranker plugins ([`include/burnish_plugin.h`](include/burnish_plugin.h)), C ABI v1 external tokenizer plugins ([`include/wimble_tokenizer_plugin.h`](include/wimble_tokenizer_plugin.h)), optional Korean `bmo-ko` plugin ([`plugins/bmo-ko/`](plugins/bmo-ko/)) |
 | **Deployment** | [`Dockerfile`](Dockerfile), 3-node [`docker-compose.yml`](docker-compose.yml), Kubernetes Helm chart ([`deploy/helm/burnish/`](deploy/helm/burnish/)), systemd units ([`deploy/systemd/`](deploy/systemd/)) |
 
