@@ -939,6 +939,7 @@ test "ClusterNode DX-2 burnish-http REST/JSON Gateway full E2E (PUT/PATCH/DELETE
     const gaddr = try std.Io.net.IpAddress.parse("127.0.0.1", http_port);
 
     // 1. Healthz (GET + HEAD body suppression), status, routes
+    var healthz_len: usize = 0;
     {
         const r = try httpRequest(a, io, gaddr, "GET", "/healthz", "", "");
         defer {
@@ -947,6 +948,8 @@ test "ClusterNode DX-2 burnish-http REST/JSON Gateway full E2E (PUT/PATCH/DELETE
         }
         try std.testing.expectEqual(@as(u16, 200), r.status);
         try std.testing.expect(std.mem.indexOf(u8, r.body, "\"ready\":true") != null);
+        try std.testing.expect(std.mem.indexOf(u8, r.body, "\"version\":\"") != null);
+        healthz_len = r.body.len;
     }
     {
         const rh = try httpRequest(a, io, gaddr, "HEAD", "/healthz", "", "");
@@ -956,7 +959,9 @@ test "ClusterNode DX-2 burnish-http REST/JSON Gateway full E2E (PUT/PATCH/DELETE
         }
         try std.testing.expectEqual(@as(u16, 200), rh.status);
         try std.testing.expectEqual(@as(usize, 0), rh.body.len);
-        try std.testing.expect(std.mem.indexOf(u8, rh.headers, "Content-Length: 15\r\n") != null);
+        var cl_buf: [64]u8 = undefined;
+        const expected_cl = try std.fmt.bufPrint(&cl_buf, "Content-Length: {d}\r\n", .{healthz_len});
+        try std.testing.expect(std.mem.indexOf(u8, rh.headers, expected_cl) != null);
     }
     {
         const r = try httpRequest(a, io, gaddr, "GET", "/v1/status", "", "");
