@@ -32,7 +32,7 @@ import bench_common as bc
 REPO = bc.REPO_ROOT
 BURNISH_BIN = os.path.join(REPO, "zig-out/bin/burnish")
 BURNISH_HTTP_BIN = os.path.join(REPO, "zig-out/bin/burnish-http")
-ES_HOME = os.path.join(REPO, ".work/comparison/elasticsearch-9.5.6")
+ES_HOME = os.environ.get("BURNISH_ES_HOME", os.path.join(REPO, ".work/comparison/elasticsearch-9.5.6"))
 ES_BIN = os.path.join(ES_HOME, "bin/elasticsearch")
 LOADGEN_BIN = os.environ.get("BURNISH_LOADGEN_BIN", "/tmp/p2_http_loadgen")
 ARTICLES_BIN = os.environ.get("BURNISH_ARTICLES_BIN", "/tmp/p1_core_articles/articles.bin")
@@ -468,7 +468,7 @@ def run_burnish_track(label, num_nodes, docs, smoke, do_crash_recovery=True, do_
             while burnish_search_count(BURNISH_HTTP_PORT, "match_all", "fresh") != total_expected:
                 time.sleep(0.05)
             clean_rec_ms = round((time.monotonic() - t0) * 1000.0, 1)
-            rec["clean_restart"] = {"stop_ms": stop_ms, "ready_and_searchable_ms": clean_rec_ms, "docs_verified": total_expected}
+            rec["clean_restart"] = {"stop_ms": stop_ms, "ready_and_searchable_ms": clean_rec_ms, "includes_process_cold_boot": True, "docs_verified": total_expected}
             print(f"  clean SIGTERM restart: stop={stop_ms}ms, ready+searchable={clean_rec_ms}ms (docs={total_expected})", flush=True)
 
             # 2b. Unclean SIGKILL Crash + WAL Replay (write fresh docs into live WAL, then kill -9!)
@@ -495,6 +495,7 @@ def run_burnish_track(label, num_nodes, docs, smoke, do_crash_recovery=True, do_
             crash_rec_ms = round((time.monotonic() - t0) * 1000.0, 1)
             rec["sigkill_wal_recovery"] = {
                 "recovery_ms": crash_rec_ms,
+                "includes_process_cold_boot": True,
                 "expected_all": total_expected,
                 "got_all": got_all,
                 "expected_wal_tail": n_crash,
@@ -653,7 +654,7 @@ def run_es_track(label, num_nodes, docs, smoke, do_crash_recovery=True):
             while es_search_count(port, {"match_all": {}}) != total_expected:
                 time.sleep(0.1)
             clean_rec_ms = round((time.monotonic() - t0) * 1000.0, 1)
-            rec["clean_restart"] = {"stop_ms": stop_ms, "ready_and_searchable_ms": clean_rec_ms, "docs_verified": total_expected}
+            rec["clean_restart"] = {"stop_ms": stop_ms, "ready_and_searchable_ms": clean_rec_ms, "includes_process_cold_boot": True, "docs_verified": total_expected}
             print(f"  clean SIGTERM restart: stop={stop_ms}ms, ready+searchable={clean_rec_ms}ms (docs={total_expected})", flush=True)
 
             # SIGKILL + translog replay
@@ -675,6 +676,7 @@ def run_es_track(label, num_nodes, docs, smoke, do_crash_recovery=True):
             crash_rec_ms = round((time.monotonic() - t0) * 1000.0, 1)
             rec["sigkill_wal_recovery"] = {
                 "recovery_ms": crash_rec_ms,
+                "includes_process_cold_boot": True,
                 "expected_all": total_expected,
                 "got_all": got_all,
                 "expected_wal_tail": n_crash,

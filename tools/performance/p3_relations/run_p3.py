@@ -32,7 +32,7 @@ import bench_common as bc
 REPO = bc.REPO_ROOT
 BURNISH_BIN = os.path.join(REPO, "zig-out/bin/burnish")
 BURNISH_HTTP_BIN = os.path.join(REPO, "zig-out/bin/burnish-http")
-ES_HOME = os.path.join(REPO, ".work/comparison/elasticsearch-9.5.6")
+ES_HOME = os.environ.get("BURNISH_ES_HOME", os.path.join(REPO, ".work/comparison/elasticsearch-9.5.6"))
 ES_BIN = os.path.join(ES_HOME, "bin/elasticsearch")
 LOADGEN_BIN = os.environ.get("BURNISH_LOADGEN_BIN", "/tmp/p2_http_loadgen")
 OUT_JSON = bc.default_out("p3_relations_results.json")
@@ -239,6 +239,7 @@ path.logs: {logs_dir}
 xpack.security.enabled: false
 xpack.ml.enabled: false
 ingest.geoip.downloader.enabled: false
+cluster.routing.allocation.disk.threshold_enabled: false
 indices.memory.index_buffer_size: 25%
 """)
         env = os.environ.copy()

@@ -26,7 +26,7 @@ import bench_common as bc
 REPO = bc.REPO_ROOT
 BURNISH_BIN = os.path.join(REPO, "zig-out/bin/burnish")
 BURNISH_HTTP_BIN = os.path.join(REPO, "zig-out/bin/burnish-http")
-ES_HOME = os.path.join(REPO, ".work/comparison/elasticsearch-9.5.6")
+ES_HOME = os.environ.get("BURNISH_ES_HOME", os.path.join(REPO, ".work/comparison/elasticsearch-9.5.6"))
 ES_BIN = os.path.join(ES_HOME, "bin/elasticsearch")
 LOADGEN_BIN = os.environ.get("BURNISH_LOADGEN_BIN", "/tmp/p2_http_loadgen")
 
@@ -240,6 +240,7 @@ path.logs: {self.logs_dir}
 xpack.security.enabled: false
 xpack.ml.enabled: false
 ingest.geoip.downloader.enabled: false
+cluster.routing.allocation.disk.threshold_enabled: false
 indices.memory.index_buffer_size: 25%
 """
         with open(os.path.join(self.conf_dir, "elasticsearch.yml"), "w") as f:
@@ -826,9 +827,9 @@ def main():
             # Track 1: Batch Bulk Ingest + Full P2-4 Search Suite (4 shards, 8 MiB batches)
             ("batch_4s", "burnish", 4, 8 * 1024 * 1024, 4, "-1", 0.0, True),
             ("batch_4s", "es",      4, 8 * 1024 * 1024, 4, "-1", 0.0, True),
-            # Track 2: NRT Continuous Ingest (4 shards, 1s refresh target)
+            # Track 2: NRT Continuous Ingest (4 shards, 1s refresh target, matched 8 MiB batches)
             ("nrt_4s",   "es",      4, 8 * 1024 * 1024, 4, "1s", 0.0, False),
-            ("nrt_4s",   "burnish", 4, 4 * 1024 * 1024, 4, "1s", 0.0, False),
+            ("nrt_4s",   "burnish", 4, 8 * 1024 * 1024, 4, "1s", 0.0, False),
             # Track 3: Mixed Read + Write (4 shards, 50 QPS live BM25 searches during ingest!)
             ("mixed_4s", "burnish", 4, 8 * 1024 * 1024, 4, "1s", 50.0, False),
             ("mixed_4s", "es",      4, 8 * 1024 * 1024, 4, "1s", 50.0, False),

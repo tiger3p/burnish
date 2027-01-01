@@ -30,7 +30,7 @@ import bench_common as bc
 REPO = bc.REPO_ROOT
 BURNISH_BIN = os.path.join(REPO, "zig-out/bin/burnish")
 BURNISH_HTTP_BIN = os.path.join(REPO, "zig-out/bin/burnish-http")
-ES_HOME = os.path.join(REPO, ".work/comparison/elasticsearch-9.5.6")
+ES_HOME = os.environ.get("BURNISH_ES_HOME", os.path.join(REPO, ".work/comparison/elasticsearch-9.5.6"))
 ES_BIN = os.path.join(ES_HOME, "bin/elasticsearch")
 QDRANT_BIN = os.environ.get("BURNISH_QDRANT_BIN", "/tmp/p5_qdrant/qdrant")
 VEC_PREP_BIN = os.environ.get("BURNISH_VEC_PREP_BIN", "/tmp/p5_vec_prep")
@@ -403,7 +403,7 @@ def eval_vector_queries(port, path, req_bodies, truth_list, extract_ids_fn, conc
 # P5-1: VECTOR SEARCH (768d, FP32 + INT8, EXACT vs HNSW, FILTERED ANN 100%..0.1%)
 # =============================================================================
 def run_p5_1_vector(smoke, burnish_only=False, fair_1seg=False):
-    print("\n================ P5-1: VECTOR SEARCH (768d, Burnish vs ES 9.5.6 vs Qdrant 1.20.4) ================", flush=True)
+    print("\n================ P5-1: VECTOR SEARCH (768d, Burnish vs ES 9.5.6 vs Qdrant 1.21.0) ================", flush=True)
     n_docs = 3000 if smoke else 25000
     dims = 768
     n_queries = 40 if smoke else 100
@@ -466,15 +466,26 @@ def run_p5_1_vector(smoke, burnish_only=False, fair_1seg=False):
                 if st == 200 and json.loads(b).get("count") == n_docs:
                     break
                 time.sleep(0.1)
-            # Trigger durable checkpoint + HNSW part compaction (parity with ES `_forcemerge` and Qdrant optimizer green-wait!)
-            # Full compaction + warm-reopen duration is included inside `ing_ms` just like ES `_forcemerge`.
+            # Measure live post-ingest RSS BEFORE restart, then trigger durable checkpoint + HNSW compaction
+            # (parity with ES `_forcemerge` and Qdrant optimizer green-wait), and measure post-restart RSS.
+            res_live = sample_pids(bs.pids())
             bs.stop()
             bs.start()
             ing_ms = round((time.monotonic() - t0) * 1000.0, 1)
             res_ing = sample_pids(bs.pids())
             disk_mib = round(dir_bytes(bs.data_dir) / (1024 * 1024), 2)
             ext = lambda j: [int(h["key"]) for h in j.get("hits", [])]
-            rec = {"ingest_ms": ing_ms, "rss_mib": res_ing["rss_mib"], "disk_mib": disk_mib, "ef_sweep": {}, "filtered": {}, "filtered_auto": {}, "exact": {}}
+            rec = {
+                "ingest_ms": ing_ms,
+                "rss_live_mib": res_live["rss_mib"],
+                "rss_after_restart_mib": res_ing["rss_mib"],
+                "rss_mib": res_ing["rss_mib"],
+                "disk_mib": disk_mib,
+                "ef_sweep": {},
+                "filtered": {},
+                "filtered_auto": {},
+                "exact": {},
+            }
 
             # Unfiltered ef sweep
             for ef in efs:
@@ -513,6 +524,7 @@ def run_p5_1_vector(smoke, burnish_only=False, fair_1seg=False):
                 rec["exact"] = eval_vector_queries(BURNISH_HTTP_PORT, "/v1/search", reqs, oracle["truth"]["sel_100"][:30], ext, concurrency=1)
                 print(f"  [P5-1] {qmode:14s} exact  : recall@10={rec['exact']['recall_at_10']:.4f} p50={rec['exact']['c1_p50_us']:7.1f}us", flush=True)
 
+            rec["rss_after_queries_mib"] = sample_pids(bs.pids())["rss_mib"]
             out["engines"][qmode] = rec
         finally:
             bs.stop()
@@ -560,10 +572,24 @@ def run_p5_1_vector(smoke, burnish_only=False, fair_1seg=False):
             http_req(ES_HTTP_PORT, "POST", "/vecs/_refresh", "")
             http_req(ES_HTTP_PORT, "POST", "/vecs/_forcemerge?max_num_segments=1", "", timeout=300)
             ing_ms = round((time.monotonic() - t0) * 1000.0, 1)
-            res_ing = sample_pids(es.pids())
+            res_live = sample_pids(es.pids())
+            # Symmetric restart for parity with Burnish post-restart steady-state RSS measurement
+            es.stop()
+            es.start()
+            http_req(ES_HTTP_PORT, "GET", "/_cluster/health/vecs?wait_for_status=green&timeout=60s", timeout=65)
+            res_restart = sample_pids(es.pids())
             disk_mib = round(dir_bytes(es.data_dir) / (1024 * 1024), 2)
             ext = lambda j: [int(h["_id"]) for h in j["hits"]["hits"]]
-            rec = {"ingest_ms": ing_ms, "rss_mib": res_ing["rss_mib"], "disk_mib": disk_mib, "ef_sweep": {}, "filtered": {}, "exact": {}}
+            rec = {
+                "ingest_ms": ing_ms,
+                "rss_live_mib": res_live["rss_mib"],
+                "rss_after_restart_mib": res_restart["rss_mib"],
+                "rss_mib": res_restart["rss_mib"],
+                "disk_mib": disk_mib,
+                "ef_sweep": {},
+                "filtered": {},
+                "exact": {},
+            }
 
             for ef in efs:
                 reqs = [json.dumps({"knn": {"field": "emb", "query_vector": qv, "k": 10, "num_candidates": ef}, "size": 10, "_source": False}) for qv in queries_r]
@@ -587,19 +613,20 @@ def run_p5_1_vector(smoke, burnish_only=False, fair_1seg=False):
                 rec["exact"] = eval_vector_queries(ES_HTTP_PORT, "/vecs/_search?request_cache=false", reqs, oracle["truth"]["sel_100"][:30], ext, concurrency=1)
                 print(f"  [P5-1] {qmode:14s} exact  : recall@10={rec['exact']['recall_at_10']:.4f} p50={rec['exact']['c1_p50_us']:7.1f}us", flush=True)
 
+            rec["rss_after_queries_mib"] = sample_pids(es.pids())["rss_mib"]
             out["engines"][qmode] = rec
         finally:
             es.stop()
             shutil.rmtree(wd, ignore_errors=True)
 
-    # --- 3. Qdrant 1.20.4 FP32 & INT8 HNSW ---
+    # --- 3. Qdrant 1.21.0 FP32 & INT8 HNSW (official bulk-load: disable indexing during upsert, then enable & wait) ---
     for qmode, use_int8 in [("qdrant_fp32", False), ("qdrant_int8", True)]:
         wd = f"/tmp/p5_1_{qmode}"
         shutil.rmtree(wd, ignore_errors=True)
         qd = QdrantServer(wd)
         try:
             qd.start()
-            opt_cfg = {"indexing_threshold": 1000}
+            opt_cfg = {"indexing_threshold": 0}
             if fair_1seg:
                 opt_cfg["default_segment_number"] = 1
             col_cfg = {"vectors": {"size": dims, "distance": "Cosine"}, "hnsw_config": {"m": 16, "ef_construct": 128}, "optimizers_config": opt_cfg}
@@ -625,17 +652,40 @@ def run_p5_1_vector(smoke, burnish_only=False, fair_1seg=False):
                 st, resp = http_req(QDRANT_HTTP_PORT, "PUT", "/collections/vecs/points?wait=true", json.dumps({"points": pts}), timeout=300)
                 if st != 200:
                     raise RuntimeError(f"Qdrant upsert failed: {st} {resp[:300]}")
-            # Wait for Qdrant optimizer/HNSW indexing status == green
-            for _ in range(180):
+            # Re-enable HNSW optimizer and wait until all vectors are indexed and status == green
+            st, resp = http_req(QDRANT_HTTP_PORT, "PATCH", "/collections/vecs", json.dumps({"optimizers_config": {"indexing_threshold": 1000}}))
+            if st != 200:
+                raise RuntimeError(f"Qdrant enable indexing failed: {st} {resp[:300]}")
+            for _ in range(240):
+                st, b = http_req(QDRANT_HTTP_PORT, "GET", "/collections/vecs")
+                if st == 200:
+                    r_info = json.loads(b).get("result", {})
+                    if r_info.get("status") == "green" and r_info.get("indexed_vectors_count", 0) >= n_docs:
+                        break
+                time.sleep(0.25)
+            ing_ms = round((time.monotonic() - t0) * 1000.0, 1)
+            res_live = sample_pids(qd.pids())
+            # Symmetric restart for parity with Burnish post-restart steady-state RSS measurement
+            qd.stop()
+            qd.start()
+            for _ in range(120):
                 st, b = http_req(QDRANT_HTTP_PORT, "GET", "/collections/vecs")
                 if st == 200 and json.loads(b).get("result", {}).get("status") == "green":
                     break
                 time.sleep(0.25)
-            ing_ms = round((time.monotonic() - t0) * 1000.0, 1)
-            res_ing = sample_pids(qd.pids())
+            res_restart = sample_pids(qd.pids())
             disk_mib = round(dir_bytes(qd.data_dir) / (1024 * 1024), 2)
             ext = lambda j: [int(h["id"]) for h in j["result"]["points"]]
-            rec = {"ingest_ms": ing_ms, "rss_mib": res_ing["rss_mib"], "disk_mib": disk_mib, "ef_sweep": {}, "filtered": {}, "exact": {}}
+            rec = {
+                "ingest_ms": ing_ms,
+                "rss_live_mib": res_live["rss_mib"],
+                "rss_after_restart_mib": res_restart["rss_mib"],
+                "rss_mib": res_restart["rss_mib"],
+                "disk_mib": disk_mib,
+                "ef_sweep": {},
+                "filtered": {},
+                "exact": {},
+            }
 
             for ef in efs:
                 q_params = {"hnsw_ef": ef, "exact": False}
@@ -665,6 +715,7 @@ def run_p5_1_vector(smoke, burnish_only=False, fair_1seg=False):
                 rec["exact"] = eval_vector_queries(QDRANT_HTTP_PORT, "/collections/vecs/points/query", reqs, oracle["truth"]["sel_100"][:30], ext, concurrency=1)
                 print(f"  [P5-1] {qmode:14s} exact  : recall@10={rec['exact']['recall_at_10']:.4f} p50={rec['exact']['c1_p50_us']:7.1f}us", flush=True)
 
+            rec["rss_after_queries_mib"] = sample_pids(qd.pids())["rss_mib"]
             out["engines"][qmode] = rec
         finally:
             qd.stop()
@@ -1169,7 +1220,7 @@ def main():
             "smoke": args.smoke,
             "fair_1seg": args.fair_1seg,
             "es_version": "9.5.6",
-            "qdrant_version": "1.20.4",
+            "qdrant_version": "1.21.0",
             "burnish_head": subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=REPO, text=True).strip(),
             "timestamp": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
         },
